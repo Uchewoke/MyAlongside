@@ -35,10 +35,8 @@ const VALUES = [
 ];
 
 const MILESTONES = [
-  { year: "2023", event: "Founded after Amara and Daniel meet at a grief support group." },
-  { year: "2024", event: "Launched private beta with 50 mentors and 200 seekers across the UK." },
-  { year: "2025", event: "Raised seed funding. Expanded to the US and Canada. 5,000 matched pairs." },
-  { year: "2026", event: "2,400+ active members. Launched community features and AI-powered matching." },
+  { year: "2022", event: "Founded after Simon and Dan meet at a grief support group." },
+  { year: "2026", event: "Launched private beta with mentors and growing number of seekers across the USA." },
 ];
 
 export default function AboutPage() {
@@ -124,9 +122,9 @@ export default function AboutPage() {
       <section className="mx-auto max-w-5xl px-6 py-20">
         <div className="grid grid-cols-2 gap-8 sm:grid-cols-4 text-center">
           {[
-            { value: "2,400+", label: "Active members" },
-            { value: "847", label: "Verified mentors" },
-            { value: "12k+", label: "Conversations" },
+            { value: "growing", label: "Active members" },
+            { value: "growing", label: "Verified mentors" },
+            { value: "growing", label: "Conversations" },
             { value: "94%", label: "Feel less alone" },
           ].map(({ value, label }) => (
             <div key={label}>
@@ -141,7 +139,7 @@ export default function AboutPage() {
       <section className="bg-hero-gradient px-6 py-20 text-center">
         <h2 className="text-3xl font-bold text-white">Ready to find your myalongside?</h2>
         <p className="mx-auto mt-4 max-w-md text-white/75">
-          Join thousands of people who have already found support from someone who truly gets it.
+          Join growing number of people who have already found support from someone who truly gets it.
         </p>
         <div className="mt-8 flex flex-wrap justify-center gap-4">
           <Link href="/signup" className="inline-flex items-center gap-2 rounded-xl bg-white px-6 py-3 text-sm font-semibold text-brand-700 shadow-sm hover:bg-stone-50 transition-colors">

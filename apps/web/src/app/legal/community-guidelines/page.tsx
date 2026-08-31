@@ -79,13 +79,13 @@ export default function CommunityGuidelinesPage() {
       <p>
         Our moderation team reviews reported content and may remove posts, issue warnings, restrict
         accounts, or permanently ban users who violate these guidelines. Decisions are made in good
-        faith and are final, though you may appeal by emailing <strong>safety@myalongside.com</strong>.
+        faith and are final, though you may appeal by emailing <strong>myalongside@gmail.com</strong>.
       </p>
 
       <h2>How to Report</h2>
       <p>
         If you see content that violates these guidelines, use the report button on any post or
-        message. For urgent safety concerns, email <strong>safety@myalongside.com</strong> directly.
+        message. For urgent safety concerns, email <strong>myalongside@gmail.com</strong> directly.
         We review all reports and take action where warranted — usually within 24 hours.
       </p>
 

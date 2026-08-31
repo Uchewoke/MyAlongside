@@ -20,7 +20,7 @@ import type { LifeEventId } from "@/lib/constants";
 import { useAuthStore, toAuthUser } from "@/store/useAuthStore";
 
 type Role = "SEEKER" | "MENTOR";
-type Step = 1 | 2 | 3 | 4;
+type Step = 1 | 2 | 3 | 4 | 5;
 
 const GROUP_RULES = [
   {
@@ -90,6 +90,7 @@ export default function SignupPage() {
     role: "" as Role | "",
     lifeEvents: [] as LifeEventId[],
     agreedToRules: false,
+    agreedToPrivacy: false,
   });
 
   const [error, setError] = useState("");
@@ -123,7 +124,11 @@ export default function SignupPage() {
       setError("Please select at least one life event.");
       return;
     }
-    if (step < 4) setStep((s) => (s + 1) as Step);
+    if (step === 4 && !form.agreedToRules) {
+      setError("Please agree to the group rules to continue.");
+      return;
+    }
+    if (step < 5) setStep((s) => (s + 1) as Step);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -131,6 +136,10 @@ export default function SignupPage() {
     setError("");
     if (!form.agreedToRules) {
       setError("Please agree to the group rules to continue.");
+      return;
+    }
+    if (!form.agreedToPrivacy) {
+      setError("Please review and agree to the Privacy Policy and Terms of Service to continue.");
       return;
     }
     setIsLoading(true);
@@ -163,7 +172,7 @@ export default function SignupPage() {
     }
   };
 
-  const progressPct = step === 1 ? 25 : step === 2 ? 50 : step === 3 ? 75 : 100;
+  const progressPct = step === 1 ? 20 : step === 2 ? 40 : step === 3 ? 60 : step === 4 ? 80 : 100;
 
   return (
     <div className="w-full max-w-md space-y-8">
@@ -173,12 +182,14 @@ export default function SignupPage() {
           {step === 2 && "How will you use MyAlongside?"}
           {step === 3 && "What are you navigating?"}
           {step === 4 && "Group rules"}
+          {step === 5 && "Privacy & terms"}
         </h1>
         <p className="mt-2 text-sm text-stone-500">
           {step === 1 && "Free to join. No credit card needed."}
           {step === 2 && "You can always change this later."}
           {step === 3 && "We'll match you with mentors who've been here."}
           {step === 4 && "Please read and agree before you join."}
+          {step === 5 && "One last thing — please review how we handle your data."}
         </p>
 
         <div className="mt-5 h-1.5 w-full overflow-hidden rounded-full bg-stone-200">
@@ -187,7 +198,7 @@ export default function SignupPage() {
             style={{ width: `${progressPct}%` }}
           />
         </div>
-        <p className="mt-1.5 text-right text-xs text-stone-400">Step {step} of 4</p>
+        <p className="mt-1.5 text-right text-xs text-stone-400">Step {step} of 5</p>
       </div>
 
       {step === 1 && (
@@ -379,7 +390,7 @@ export default function SignupPage() {
       )}
 
       {step === 4 && (
-        <form onSubmit={handleSubmit} className="space-y-5">
+        <div className="space-y-5">
           {error && (
             <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
               {error}
@@ -414,8 +425,76 @@ export default function SignupPage() {
               Back
             </button>
             <button
+              type="button"
+              onClick={handleNext}
+              disabled={!form.agreedToRules}
+              className="btn-primary flex-1 justify-center disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Continue <ArrowRight className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {step === 5 && (
+        <form onSubmit={handleSubmit} className="space-y-5">
+          {error && (
+            <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+              {error}
+            </div>
+          )}
+
+          <p className="text-sm font-medium text-stone-700">Review our Privacy Policy & Terms of Service</p>
+
+          <div className="max-h-72 space-y-4 overflow-y-auto rounded-xl border border-stone-200 bg-stone-50 p-4 pr-3 scrollbar-hide text-sm">
+            <div>
+              <p className="font-semibold text-stone-800">Privacy Policy — key points</p>
+              <ul className="mt-1 list-disc space-y-1 pl-4 leading-relaxed text-stone-500">
+                <li>The life events you select are treated as sensitive personal data and power our mentor matching.</li>
+                <li>We never sell your personal data or use it for advertising.</li>
+                <li>Messages are retained for 2 years, then permanently deleted; you can request access, correction, export, or deletion at any time.</li>
+                <li>We may share information with authorities if there is an immediate risk of harm to you or others.</li>
+              </ul>
+            </div>
+            <div>
+              <p className="font-semibold text-stone-800">Terms of Service — key points</p>
+              <ul className="mt-1 list-disc space-y-1 pl-4 leading-relaxed text-stone-500">
+                <li>You must be at least 18 years old to use MyAlongside.</li>
+                <li>Mentors are volunteers sharing lived experience, not licensed professionals — nothing here is medical, legal, or financial advice.</li>
+                <li>Harassment, impersonation, spam, and sharing others&rsquo; private information without consent are not allowed.</li>
+                <li>We may suspend or terminate accounts that violate these terms.</li>
+              </ul>
+            </div>
+            <p className="text-stone-500">
+              Read the full{" "}
+              <Link href="/legal/privacy" target="_blank" rel="noopener noreferrer" className="font-medium text-brand-600 underline hover:text-brand-700">
+                Privacy Policy
+              </Link>{" "}
+              and{" "}
+              <Link href="/legal/terms" target="_blank" rel="noopener noreferrer" className="font-medium text-brand-600 underline hover:text-brand-700">
+                Terms of Service
+              </Link>{" "}
+              before agreeing.
+            </p>
+          </div>
+
+          <label className="flex cursor-pointer items-start gap-2.5 text-sm text-stone-600">
+            <input
+              type="checkbox"
+              checked={form.agreedToPrivacy}
+              onChange={(e) => setForm({ ...form, agreedToPrivacy: e.target.checked })}
+              className="mt-0.5 h-4 w-4 flex-shrink-0 rounded border-stone-300 text-brand-600 focus:ring-brand-500"
+            />
+            <span>I have reviewed and agree to the Privacy Policy and Terms of Service.</span>
+          </label>
+
+          <div className="flex gap-3">
+            <button type="button" onClick={() => setStep(4)} className="btn-secondary flex-1 justify-center">
+              Back
+            </button>
+            <button
               type="submit"
-              disabled={isLoading || !form.agreedToRules}
+              disabled={isLoading || !form.agreedToPrivacy}
               className="btn-primary flex-1 justify-center disabled:cursor-not-allowed disabled:opacity-50"
             >
               {isLoading ? (

@@ -432,7 +432,7 @@ export default function LandingPage() {
         <div className="mx-auto max-w-3xl px-4 text-center sm:px-6">
           <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/10 px-4 py-1.5 text-sm text-violet-300">
             <Users className="h-3.5 w-3.5" />
-            Join 18,700+ people finding support
+            Join growing number of people finding support
           </div>
           <h2 className="text-3xl font-extrabold text-white sm:text-4xl">
             Your mentor is waiting for you.

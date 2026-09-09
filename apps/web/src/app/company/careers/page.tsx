@@ -153,7 +153,7 @@ export default function CareersPage() {
                   </div>
                   <div className="flex-shrink-0">
                     <a
-                      href={`mailto:careers@myalongside.com?subject=Application: ${job.title}`}
+                      href={`mailto:myalongside@gmail.com?subject=Application: ${job.title}`}
                       className="btn-primary !px-4 !py-2 !text-sm whitespace-nowrap"
                     >
                       Apply now

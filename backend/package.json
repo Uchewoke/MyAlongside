@@ -11,7 +11,8 @@
     "prisma:seed": "ts-node prisma/seed.ts",
     "prisma:seed:life-events": "ts-node prisma/seed-life-events.ts",
     "prisma:studio": "prisma studio",
-    "admin:create": "ts-node scripts/create-admin.ts"
+    "admin:create": "ts-node scripts/create-admin.ts",
+    "admin:reset-mfa": "ts-node scripts/reset-admin-mfa.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.60.0",

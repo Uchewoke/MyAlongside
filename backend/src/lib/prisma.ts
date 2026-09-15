@@ -57,3 +57,13 @@ export const prisma = basePrisma.$extends({
     },
   },
 });
+
+// `prisma` is a $extends(...)-wrapped client, so the `tx` passed to
+// prisma.$transaction(async (tx) => ...) is typed as an extended client, not
+// the generated Prisma.TransactionClient (which assumes an unextended
+// client). Derive the transaction-client type from `prisma` itself so
+// functions that accept `tx` type-check against what callers actually pass.
+export type TransactionClient = Omit<
+  typeof prisma,
+  "$connect" | "$disconnect" | "$on" | "$use" | "$transaction" | "$extends"
+>;

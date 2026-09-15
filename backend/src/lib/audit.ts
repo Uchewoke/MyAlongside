@@ -4,8 +4,7 @@
  */
 
 import type { Request } from "express";
-import type { Prisma } from "@prisma/client";
-import { prisma } from "./prisma";
+import { prisma, type TransactionClient } from "./prisma";
 
 export type AuditAction =
   | "LOGIN"
@@ -104,7 +103,7 @@ export async function writeAuditLog(entry: AuditEntry): Promise<void> {
  * together — the log can never end up out of sync with what actually happened.
  */
 export async function writeAuditLogTx(
-  tx: Prisma.TransactionClient,
+  tx: TransactionClient,
   entry: AuditEntry
 ): Promise<void> {
   await tx.auditLog.create({ data: toData(entry) });

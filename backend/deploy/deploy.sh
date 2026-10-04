@@ -24,6 +24,9 @@ git reset --hard origin/main
 echo "==> Installing dependencies"
 npm install
 
+echo "==> Generating Prisma client"
+npm run prisma:generate
+
 echo "==> Applying pending migrations"
 npm run prisma:migrate:deploy
 

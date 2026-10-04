@@ -107,6 +107,7 @@ model User {
   reportsFiled    Report[]        @relation("Reporter")
   reportsReceived Report[]        @relation("Reported")
   refreshTokens   RefreshToken[]
+  passwordResetTokens PasswordResetToken[]
   adminSessions   AdminSession[]
   checkIns          CheckIn[]
   convertedFromLead MentorLead?
@@ -230,6 +231,20 @@ model RefreshToken {
   createdAt DateTime @default(now())
 
   @@index([family])
+}
+
+// Single-use password reset links. The emailed link carries an opaque random
+// token; only its SHA-256 hash is stored here.
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique // SHA-256 of the emailed token
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
 }
 
 // Server-side admin console sessions. The browser holds only an opaque random

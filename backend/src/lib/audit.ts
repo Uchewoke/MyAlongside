@@ -12,6 +12,8 @@ export type AuditAction =
   | "LOGOUT"
   | "SIGNUP"
   | "TOKEN_REFRESH"
+  | "PASSWORD_RESET_REQUESTED"
+  | "PASSWORD_RESET"
   | "PROFILE_UPDATE"
   | "ACCOUNT_DELETE"
   | "MATCH_CREATE"

@@ -1,11 +1,12 @@
 import { Request, Response } from "express";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
-import { randomUUID } from "crypto";
+import { createHash, randomBytes, randomUUID } from "crypto";
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
 import { AuthRequest } from "../middleware/auth.middleware";
 import { writeAuditLog, reqMeta } from "../lib/audit";
+import { sendPasswordResetEmail } from "../services/email.service";
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -18,6 +19,9 @@ const REFRESH_SECRET = requireEnv("JWT_REFRESH_SECRET");
 const ACCESS_EXPIRY = "15m";
 const REFRESH_EXPIRY = "7d";
 const REFRESH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const RESET_TTL_MINUTES = 30;
+const RESET_RESEND_COOLDOWN_MS = 60 * 1000;
+const WEB_URL = (process.env.WEB_URL ?? "http://localhost:3000").replace(/\/$/, "");
 
 // ── Validation schemas ─────────────────────────────────────────────────────────
 
@@ -32,6 +36,15 @@ const signupSchema = z.object({
 const loginSchema = z.object({
   email: z.string().email(),
   password: z.string().min(1),
+});
+
+const forgotPasswordSchema = z.object({
+  email: z.string().email(),
+});
+
+const resetPasswordSchema = z.object({
+  token: z.string().min(1).max(200),
+  password: z.string().min(8).max(128),
 });
 
 const seekerSettingsSchema = z.object({
@@ -667,6 +680,155 @@ export async function refreshToken(req: Request, res: Response): Promise<void> {
   });
 
   res.json({ accessToken: newAccess, refreshToken: newRaw });
+}
+
+function hashResetToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+/**
+ * Always answers with the same generic response so the endpoint can't be used
+ * to discover which emails have accounts. The email is sent fire-and-forget so
+ * response timing doesn't reveal it either.
+ */
+export async function forgotPassword(req: Request, res: Response): Promise<void> {
+  const parsed = forgotPasswordSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: "Please enter a valid email address." });
+    return;
+  }
+
+  const generic = {
+    ok: true,
+    message: "If an account exists for that email, we've sent a link to reset your password.",
+  };
+
+  try {
+    const user = await prisma.user.findFirst({
+      where: { email: { equals: parsed.data.email.trim(), mode: "insensitive" } },
+      select: { id: true, name: true, email: true, role: true, isBanned: true, deletedAt: true },
+    });
+
+    // Admin credentials are managed through the admin console scripts, not email.
+    if (!user || user.deletedAt || user.isBanned || user.role === "ADMIN") {
+      res.json(generic);
+      return;
+    }
+
+    const recent = await prisma.passwordResetToken.findFirst({
+      where: { userId: user.id, createdAt: { gt: new Date(Date.now() - RESET_RESEND_COOLDOWN_MS) } },
+      select: { id: true },
+    });
+    if (recent) {
+      res.json(generic);
+      return;
+    }
+
+    const rawToken = randomBytes(32).toString("base64url");
+    // Only the newest link is valid — drop any earlier unused ones.
+    await prisma.passwordResetToken.deleteMany({ where: { userId: user.id, usedAt: null } });
+    await prisma.passwordResetToken.create({
+      data: {
+        userId: user.id,
+        tokenHash: hashResetToken(rawToken),
+        expiresAt: new Date(Date.now() + RESET_TTL_MINUTES * 60 * 1000),
+      },
+    });
+
+    const resetUrl = `${WEB_URL}/reset-password?token=${rawToken}`;
+    if (process.env.NODE_ENV !== "production") {
+      console.log(`[auth] Password reset link for ${user.email}: ${resetUrl}`);
+    }
+    void sendPasswordResetEmail(user.email, user.name, resetUrl, RESET_TTL_MINUTES);
+
+    await writeAuditLog({
+      userId: user.id,
+      action: "PASSWORD_RESET_REQUESTED",
+      resource: "User",
+      resourceId: user.id,
+      ...reqMeta(req),
+    });
+
+    res.json(generic);
+  } catch (error) {
+    console.error("Error during forgot-password:", error);
+    res.status(500).json({ error: "Something went wrong. Please try again." });
+  }
+}
+
+export async function resetPassword(req: Request, res: Response): Promise<void> {
+  const parsed = resetPasswordSchema.safeParse(req.body);
+  if (!parsed.success) {
+    const fieldErrors = parsed.error.flatten().fieldErrors;
+    res.status(400).json({
+      error: fieldErrors.password
+        ? "Password must be between 8 and 128 characters."
+        : "This reset link is invalid.",
+    });
+    return;
+  }
+
+  const invalidLink = "This reset link is invalid or has expired. Please request a new one.";
+
+  try {
+    const record = await prisma.passwordResetToken.findUnique({
+      where: { tokenHash: hashResetToken(parsed.data.token) },
+      select: {
+        id: true,
+        userId: true,
+        expiresAt: true,
+        usedAt: true,
+        user: { select: { role: true, isBanned: true, deletedAt: true } },
+      },
+    });
+
+    if (
+      !record ||
+      record.usedAt ||
+      record.expiresAt <= new Date() ||
+      record.user.deletedAt ||
+      record.user.isBanned ||
+      record.user.role === "ADMIN"
+    ) {
+      res.status(400).json({ error: invalidLink });
+      return;
+    }
+
+    const passwordHash = await bcrypt.hash(parsed.data.password, 12);
+
+    const consumed = await prisma.$transaction(async (tx: any) => {
+      // Conditional update guards against the same link being used twice concurrently.
+      const claim = await tx.passwordResetToken.updateMany({
+        where: { id: record.id, usedAt: null },
+        data: { usedAt: new Date() },
+      });
+      if (claim.count === 0) return false;
+
+      await tx.user.update({ where: { id: record.userId }, data: { passwordHash } });
+      await tx.passwordResetToken.deleteMany({ where: { userId: record.userId, usedAt: null } });
+      // Sign out every existing session — whoever had the old password loses access.
+      await tx.refreshToken.deleteMany({ where: { userId: record.userId } });
+      return true;
+    });
+
+    if (!consumed) {
+      res.status(400).json({ error: invalidLink });
+      return;
+    }
+
+    await writeAuditLog({
+      userId: record.userId,
+      action: "PASSWORD_RESET",
+      resource: "User",
+      resourceId: record.userId,
+      ...reqMeta(req),
+    });
+
+    res.json({ ok: true });
+  } catch (error) {
+    console.error("Error during reset-password:", error);
+    res.status(500).json({ error: "Something went wrong. Please try again." });
+  }
 }
 
 export async function logout(req: Request, res: Response): Promise<void> {

@@ -4,6 +4,8 @@ import {
 	login,
 	refreshToken,
 	logout,
+	forgotPassword,
+	resetPassword,
 	getProfile,
 	updateProfile,
 	deleteProfile,
@@ -20,6 +22,8 @@ router.post("/signup", Permission.public(), signup);
 router.post("/login", Permission.public(), login);
 router.post("/refresh", Permission.public(), refreshToken);
 router.post("/logout", Permission.public(), logout);
+router.post("/forgot-password", Permission.public(), forgotPassword);
+router.post("/reset-password", Permission.public(), resetPassword);
 router.get("/profile", Permission.auth(), getProfile);
 router.patch("/profile", Permission.auth(), updateProfile);
 router.delete("/profile", Permission.auth(), deleteProfile);

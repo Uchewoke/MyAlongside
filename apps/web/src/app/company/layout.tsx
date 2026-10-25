@@ -4,6 +4,7 @@ import { Heart } from "lucide-react";
 const NAV_LINKS = [
   { href: "/company/about", label: "About" },
   { href: "/company/blog", label: "Blog" },
+  { href: "/company/podcast", label: "Podcast" },
   { href: "/company/careers", label: "Careers" },
   { href: "/company/press", label: "Press" },
 ];

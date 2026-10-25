@@ -101,8 +101,8 @@ export default function LandingPage() {
             <Link href="/dashboard/paywall" className="text-sm text-stone-300 hover:text-white transition-colors">
               Pricing
             </Link>
-            <Link href="#stories" className="text-sm text-stone-300 hover:text-white transition-colors">
-              Stories
+            <Link href="/company/podcast" className="text-sm text-stone-300 hover:text-white transition-colors">
+              Podcast
             </Link>
             <Link href="/login" className="text-sm text-stone-300 hover:text-white transition-colors">
               Sign In
@@ -126,7 +126,7 @@ export default function LandingPage() {
         {mobileOpen && (
           <div className="border-t border-white/10 bg-[#1a1040] px-4 py-4 md:hidden">
             <div className="flex flex-col gap-4">
-              {["How It Works", "Life Events", "Stories"].map((item) => (
+              {["How It Works", "Life Events"].map((item) => (
                 <Link
                   key={item}
                   href={`#${item.toLowerCase().replace(" ", "-")}`}
@@ -136,6 +136,13 @@ export default function LandingPage() {
                   {item}
                 </Link>
               ))}
+              <Link
+                href="/company/podcast"
+                className="text-sm text-stone-300"
+                onClick={() => setMobileOpen(false)}
+              >
+                Podcast
+              </Link>
               <Link
                 href="/dashboard/paywall"
                 className="text-sm text-stone-300"
@@ -483,6 +490,7 @@ export default function LandingPage() {
                 {[
                   { label: "About", href: "/company/about" },
                   { label: "Blog", href: "/company/blog" },
+                  { label: "Podcast", href: "/company/podcast" },
                   { label: "Careers", href: "/company/careers" },
                   { label: "Press", href: "/company/press" },
                 ].map(({ label, href }) => (

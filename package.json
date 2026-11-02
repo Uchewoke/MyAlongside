@@ -16,6 +16,8 @@
     "build:web:prod": "npm run build --workspace=apps/web",
     "build:vite": "npx vite build",
     "lint": "npm run lint --workspaces --if-present",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "preview": "npm run preview --workspace=apps/web",
     "preview:vite": "npx vite preview",
     "vercel:build": "npx vercel build",
@@ -32,7 +34,8 @@
     "@tailwindcss/postcss": "^4.3.0",
     "@types/node": "^26.0.1",
     "prisma": "^5.22.0",
-    "typescript": "^5.4.5"
+    "typescript": "^5.4.5",
+    "vitest": "^3.2.4"
   },
   "overrides": {
     "postcss": "8.5.10"

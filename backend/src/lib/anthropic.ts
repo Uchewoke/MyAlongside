@@ -36,3 +36,32 @@ export async function runAgent({ system, messages, maxTokens = 1200 }: RunAgentA
     .join("\n")
     .trim();
 }
+
+export interface AgentResult {
+  text: string;
+  model: string;
+  stopReason: string | null;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+/** Same call as runAgent, but also returns usage and stop reason (e.g. "max_tokens" = answer was cut off). */
+export async function runAgentDetailed({ system, messages, maxTokens = 1200 }: RunAgentArgs): Promise<AgentResult> {
+  const res = await anthropic().messages.create({
+    model: CLAUDE_MODEL,
+    max_tokens: maxTokens,
+    system,
+    messages,
+  });
+  return {
+    text: res.content
+      .filter((b): b is Anthropic.TextBlock => b.type === "text")
+      .map((b) => b.text)
+      .join("\n")
+      .trim(),
+    model: res.model,
+    stopReason: res.stop_reason,
+    inputTokens: res.usage.input_tokens,
+    outputTokens: res.usage.output_tokens,
+  };
+}

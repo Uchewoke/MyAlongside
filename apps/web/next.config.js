@@ -40,7 +40,7 @@ const nextConfig = {
           },
           {
             key: "Content-Security-Policy",
-            value: "frame-src 'self' https://meet.jit.si;",
+            value: "frame-src 'self' https://meet.jit.si https://www.youtube-nocookie.com;",
           },
         ],
       },

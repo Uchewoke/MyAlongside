@@ -14,6 +14,7 @@ type AdminShellProps = {
 
 const navItems = [
   { href: "/", label: "Overview" },
+  { href: "/operations", label: "AI Operations Manager" },
   { href: "/reports", label: "Reports" },
   { href: "/users", label: "Users" },
   { href: "/marketing/leads", label: "Mentor Leads" },

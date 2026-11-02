@@ -17,6 +17,9 @@ import {
 import { useState } from "react";
 import { LIFE_EVENTS } from "@/lib/constants";
 
+// YouTube ID of the hero video (the "About MyAlongside.com" episode).
+const HERO_VIDEO_ID = "tp9W3fWGKsI";
+
 const STATS = [
   { label: "Life Events Covered", value: "40+" },
 ];
@@ -219,86 +222,17 @@ export default function LandingPage() {
               </div>
             </div>
 
-            {/* Right: Floating match cards */}
-            <div className="relative hidden lg:flex lg:justify-center">
-              <div className="relative h-[500px] w-[420px]">
-                {/* Main card */}
-                <div className="absolute left-4 top-10 w-80 animate-float glass-card border-white/15 bg-white/8 p-5 shadow-2xl">
-                  <div className="flex items-start gap-4">
-                    <Image
-                      src="https://api.dicebear.com/9.x/avataaars/svg?seed=SarahChen&backgroundColor=b6e3f4"
-                      alt="Amber"
-                      width={52}
-                      height={52}
-                      className="rounded-full bg-violet-100"
-                      unoptimized
-                    />
-                    <div className="flex-1">
-                      <div className="flex items-center justify-between">
-                        <p className="font-semibold text-white">Sarah Chen</p>
-                        <span className="rounded-full bg-green-500/20 px-2 py-0.5 text-xs text-green-400 border border-green-500/30">
-                          Available
-                        </span>
-                      </div>
-                      <p className="mt-0.5 text-xs text-stone-400">
-                        💔 Divorce & Separation · ★ 4.9
-                      </p>
-                      <p className="mt-2 text-sm leading-relaxed text-stone-300">
-                        &ldquo;I went through divorce after 12 years. It became the catalyst for my greatest growth.&rdquo;
-                      </p>
-                    </div>
-                  </div>
-                  <div className="mt-4 flex gap-2">
-                    <button className="flex-1 rounded-lg bg-brand-600 py-2 text-xs font-semibold text-white">
-                      Connect with Sarah
-                    </button>
-                    <button className="rounded-lg border border-white/20 px-3 py-2 text-xs text-stone-300">
-                      View Profile
-                    </button>
-                  </div>
-                </div>
-
-                {/* Match score badge */}
-                <div className="absolute right-0 top-24 animate-float glass-card border-white/15 bg-white/8 px-4 py-3 shadow-xl" style={{ animationDelay: "1s" }}>
-                  <div className="flex items-center gap-2">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-violet-500 to-teal-500">
-                      <Sparkles className="h-4 w-4 text-white" />
-                    </div>
-                    <div>
-                      <p className="text-xs text-stone-400">Match Score</p>
-                      <p className="text-lg font-bold text-white">97%</p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Second mentor card */}
-                <div className="absolute bottom-12 right-4 w-72 animate-float glass-card border-white/15 bg-white/8 p-4 shadow-xl" style={{ animationDelay: "2s" }}>
-                  <div className="flex items-center gap-3">
-                    <Image
-                      src="https://api.dicebear.com/9.x/avataaars/svg?seed=MarcusW&backgroundColor=c0aede"
-                      alt="Joe"
-                      width={40}
-                      height={40}
-                      className="rounded-full bg-violet-100"
-                      unoptimized
-                    />
-                    <div>
-                      <p className="text-sm font-semibold text-white">Joe</p>
-                      <p className="text-xs text-stone-400">💼 Job Loss · ★ 4.8 · 89 reviews</p>
-                    </div>
-                  </div>
-                  <p className="mt-2.5 text-xs leading-relaxed text-stone-300">
-                    &ldquo;From redundancy to founder. I know every step of that road.&rdquo;
-                  </p>
-                </div>
-
-                {/* Notification pill */}
-                <div className="absolute left-0 bottom-32 animate-float glass-card border-white/15 bg-white/8 px-3 py-2 shadow-xl" style={{ animationDelay: "3s" }}>
-                  <div className="flex items-center gap-2">
-                    <div className="h-2 w-2 rounded-full bg-green-400 animate-pulse" />
-                    <p className="text-xs text-stone-300">New mentor available for you</p>
-                  </div>
-                </div>
+            {/* Right: Intro video */}
+            <div className="relative">
+              <div className="aspect-video w-full overflow-hidden rounded-2xl border border-white/15 bg-black shadow-2xl">
+                <iframe
+                  src={`https://www.youtube-nocookie.com/embed/${HERO_VIDEO_ID}?rel=0`}
+                  title="About MyAlongside"
+                  className="h-full w-full"
+                  loading="lazy"
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                  allowFullScreen
+                />
               </div>
             </div>
           </div>

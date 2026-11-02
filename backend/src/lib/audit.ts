@@ -48,7 +48,10 @@ export type AuditAction =
   | "DATA_EXPORT"
   | "IMPERSONATION_START"
   | "IMPERSONATION_END"
-  | "IMPERSONATION_BLOCKED_ADMIN_ROUTE";
+  | "IMPERSONATION_BLOCKED_ADMIN_ROUTE"
+  | "OPS_SNAPSHOT_VIEWED"
+  | "OPS_CHAT"
+  | "OPS_BRIEFING";
 
 export interface AuditEntry {
   userId?: string;

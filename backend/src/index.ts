@@ -14,6 +14,7 @@ import checkinRoutes from "./routes/checkin.routes";
 import stripeRoutes from "./routes/stripe.routes";
 import stripePortalRoutes from "./routes/stripe.portal.routes";
 import marketingRoutes from "./routes/marketing.routes";
+import opsRoutes from "./routes/ops.routes";
 import mfaRoutes from "./routes/mfa.routes";
 import adminRoutes from "./routes/admin.routes";
 import { handleStripeWebhook } from "./controllers/stripe.controller";
@@ -153,6 +154,7 @@ app.use("/api/checkins", checkinRoutes);
 app.use("/api/stripe", stripeRoutes);
 app.use("/api/stripe-portal", stripePortalRoutes);
 app.use("/api/marketing", marketingRoutes);
+app.use("/api/ops", opsRoutes);
 app.use("/api/admin", adminRoutes);
 
 // ── Deny by default ───────────────────────────────────────────────────────────

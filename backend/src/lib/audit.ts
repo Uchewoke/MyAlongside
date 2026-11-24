@@ -51,7 +51,15 @@ export type AuditAction =
   | "IMPERSONATION_BLOCKED_ADMIN_ROUTE"
   | "OPS_SNAPSHOT_VIEWED"
   | "OPS_CHAT"
-  | "OPS_BRIEFING";
+  | "OPS_BRIEFING"
+  // pricing_v2 / mentor_payouts / credentialing_v2 — every state change in
+  // billing, payouts and credentialing is logged with one of these prefixes.
+  | `BILLING_${string}`
+  | `PAYOUT_${string}`
+  | `EARNING_${string}`
+  | `CREDENTIAL_${string}`
+  | `SAFETY_${string}`
+  | `SETTINGS_${string}`;
 
 export interface AuditEntry {
   userId?: string;

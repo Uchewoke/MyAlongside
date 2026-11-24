@@ -1,0 +1,11 @@
+[Unit]
+Description=MyAlongside timer: Nightly earnings, credential expiry, recertification
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 UTC
+Persistent=true
+RandomizedDelaySec=120
+Unit=myalongside-job@nightly.service
+
+[Install]
+WantedBy=timers.target

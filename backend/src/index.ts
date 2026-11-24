@@ -19,6 +19,7 @@ import mfaRoutes from "./routes/mfa.routes";
 import adminRoutes from "./routes/admin.routes";
 import billingRoutes from "./routes/billing.routes";
 import credentialingRoutes from "./routes/credentialing.routes";
+import payoutsRoutes from "./routes/payouts.routes";
 import { handleStripeWebhook, handleStripeConnectWebhook } from "./controllers/stripe.controller";
 import { backgroundCheckWebhook, serveSignedFile, uploadCredentialDocumentRaw } from "./controllers/raw-body.controller";
 import { requireAuth, requireRole } from "./middleware/auth.middleware";
@@ -189,6 +190,7 @@ app.use("/api/ops", opsRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/billing", billingRoutes);
 app.use("/api/credentialing", credentialingRoutes);
+app.use("/api/payouts", payoutsRoutes);
 
 // ── Deny by default ───────────────────────────────────────────────────────────
 // Fail-closed safety net: any request that matched a route but never ran a

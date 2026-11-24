@@ -1,0 +1,35 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# MyAlongside background job (template). %i = job name: nightly | hourly | payouts
+# Triggered by myalongside-job-<name>.timer. Jobs are idempotent and take a
+# lease lock, so overlapping or repeated runs are harmless.
+#
+#   sudo cp myalongside-job@.service myalongside-job-*.timer /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now myalongside-job-nightly.timer myalongside-job-hourly.timer myalongside-job-payouts.timer
+#   journalctl -u myalongside-job@nightly   # logs
+# ─────────────────────────────────────────────────────────────────────────────
+
+[Unit]
+Description=MyAlongside job: %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=deploy
+Group=deploy
+WorkingDirectory=/var/www/myalongside/backend
+EnvironmentFile=/var/www/myalongside/backend/.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node dist/jobs/run.js %i
+TimeoutStartSec=3600
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/www/myalongside/backend
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=myalongside-job-%i

@@ -1,0 +1,11 @@
+[Unit]
+Description=MyAlongside timer: Live-session reminders and auto-confirm
+
+[Timer]
+OnCalendar=*-*-* *:05:00 UTC
+Persistent=true
+RandomizedDelaySec=120
+Unit=myalongside-job@hourly.service
+
+[Install]
+WantedBy=timers.target

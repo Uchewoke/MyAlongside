@@ -1,0 +1,369 @@
+/**
+ * Integration tests against a REAL Postgres with all migrations applied
+ * (including the RLS policies). Skipped unless MONETIZATION_TEST_DATABASE_URL
+ * is set, and refuses to run against anything but localhost.
+ *
+ * The DB role must be a non-superuser WITHOUT BYPASSRLS that owns the tables
+ * (mirrors production). See docs/monetization/LAUNCH.md for the 2-minute setup.
+ */
+import crypto from "node:crypto";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+const URL_ = process.env.MONETIZATION_TEST_DATABASE_URL;
+const enabled = Boolean(URL_);
+if (URL_) {
+  const host = new URL(URL_).hostname;
+  if (!["127.0.0.1", "localhost"].includes(host)) throw new Error(`Refusing to run DB tests against non-local host ${host}`);
+  // Set BEFORE any module loads .env, so nothing real (DB, Stripe, email) can be picked up.
+  process.env.DATABASE_URL = URL_;
+  process.env.STRIPE_SECRET_KEY = "sk_test_fake_never_used";
+  process.env.RESEND_API_KEY = "";
+  process.env.DATA_ENCRYPTION_KEY = crypto.randomBytes(32).toString("base64");
+  process.env.FILE_URL_SIGNING_KEY = "integration-test-signing-key-32-chars-min";
+  process.env.CREDENTIAL_STORAGE_DIR = `${process.env.TEMP ?? "/tmp"}/ma-int-docs`;
+}
+
+const run = crypto.randomBytes(4).toString("hex");
+const id = (p: string) => `${p}_${run}`;
+
+const stripe = {
+  subscriptions: { retrieve: vi.fn() },
+  charges: { retrieve: vi.fn() },
+  transfers: { create: vi.fn(async (args: any) => ({ id: `tr_${run}_${args.metadata.payoutId}` })) },
+};
+
+let M: any; // lazily-imported modules
+
+describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
+  beforeAll(async () => {
+    M = {
+      prisma: (await import("../../backend/src/lib/prisma")).prisma,
+      rls: await import("../../backend/src/lib/rls"),
+      settings: await import("../../backend/src/lib/platform-settings"),
+      stripeLib: await import("../../backend/src/lib/stripe"),
+      webhooks: await import("../../backend/src/services/billing/stripe-webhooks"),
+      billing: await import("../../backend/src/services/billing/billing.service"),
+      entitlements: await import("../../backend/src/services/billing/entitlements"),
+      earnings: await import("../../backend/src/services/payouts/earnings.service"),
+      payouts: await import("../../backend/src/services/payouts/payouts.service"),
+      cred: await import("../../backend/src/services/credentialing/credentialing.service"),
+      credJobs: await import("../../backend/src/services/credentialing/jobs"),
+    };
+    M.stripeLib.setStripeClientForTests(stripe);
+    const { withRls, SYSTEM } = M.rls;
+    await withRls(SYSTEM, async (tx: any) => {
+      for (const f of ["pricing_v2", "credentialing_v2", "mentor_payouts"]) {
+        await tx.platformSetting.upsert({ where: { key: `flag:${f}` }, create: { key: `flag:${f}`, value: true }, update: { value: true } });
+      }
+      // Leave no open batch from a previous run.
+      await tx.payoutBatch.updateMany({ where: { status: { in: ["DRAFT", "APPROVED", "EXECUTING"] } }, data: { status: "FAILED" } });
+      // Catalog rows used below (idempotent).
+      for (const [code, i] of [["FIRST_STEPS", 0], ["COMPANION", 1], ["GUIDE", 2], ["JOURNEY_PASS", 3]] as const) {
+        await tx.plan.upsert({ where: { code }, create: { code, name: code, description: code, entitlements: {}, sortOrder: i }, update: {} });
+      }
+    });
+    M.settings.invalidateSettingsCache();
+  });
+
+  afterAll(async () => {
+    await M?.prisma.$disconnect();
+  });
+
+  async function user(role: "SEEKER" | "MENTOR", createdAt = new Date()) {
+    return M.prisma.user.create({ data: { email: `${crypto.randomUUID()}@test.local`, passwordHash: "x", name: `${role} ${run}`, role, createdAt } });
+  }
+
+  async function price(lookupKey: string, plan: string, amountCents: number) {
+    return M.rls.withRls(M.rls.SYSTEM, async (tx: any) => {
+      const p = await tx.plan.findUniqueOrThrow({ where: { code: plan } });
+      return tx.priceOption.upsert({
+        where: { lookupKey: id(lookupKey) },
+        create: { planId: p.id, lookupKey: id(lookupKey), kind: "SUBSCRIPTION", amountCents, interval: "MONTH", label: lookupKey, stripePriceId: id(`price_${lookupKey}`) },
+        update: {},
+      });
+    });
+  }
+
+  // ── RLS ─────────────────────────────────────────────────────────────────────
+
+  describe("row level security", () => {
+    it("the app's DB role cannot bypass RLS", async () => {
+      const rows = await M.prisma.$queryRaw`SELECT rolbypassrls, rolsuper FROM pg_roles WHERE rolname = current_user`;
+      expect(rows[0]).toEqual({ rolbypassrls: false, rolsuper: false });
+    });
+
+    it("a mentor cannot read another mentor's earnings or credential records", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const [a, b] = [id("mentorA"), id("mentorB")];
+      await withRls(SYSTEM, async (tx: any) => {
+        for (const m of [a, b]) {
+          await tx.earningEvent.create({ data: { mentorId: m, type: "COMPANION_ACTIVE", amountCents: 250, periodMonth: "2026-01", idempotencyKey: id(`rls-${m}`), availableAt: new Date() } });
+          await tx.externalCredential.create({ data: { userId: m, credentialType: "LPC", issuingBody: "Board", credentialNumberEnc: "v1:x:y:z", expiresAt: new Date(Date.now() + 1e10), documentKey: `credentials/${m}/doc.pdf` } });
+        }
+      });
+      const asA = { role: "MENTOR", userId: a };
+      const earnings = await withRls(asA, (tx: any) => tx.earningEvent.findMany({ where: { mentorId: { in: [a, b] } } }));
+      expect(earnings.map((e: any) => e.mentorId)).toEqual([a]);
+      const creds = await withRls(asA, (tx: any) => tx.externalCredential.findMany({ where: { userId: { in: [a, b] } } }));
+      expect(creds.map((c: any) => c.userId)).toEqual([a]);
+      // Even asking for B's rows by id returns nothing.
+      const bCred = await withRls(SYSTEM, (tx: any) => tx.externalCredential.findFirst({ where: { userId: b } }));
+      await expect(M.cred.credentialDocumentUrl({ userId: a, isAdmin: false }, bCred.id, "peek")).rejects.toThrow(/not found/i);
+    });
+
+    it("outside withRls the tables look empty (fail closed)", async () => {
+      expect(await M.prisma.earningEvent.count()).toBe(0);
+      expect(await M.prisma.externalCredential.count()).toBe(0);
+    });
+
+    it("a user context can never write financial rows (even their own)", async () => {
+      const m = id("writer");
+      await expect(
+        M.rls.withRls({ role: "MENTOR", userId: m }, (tx: any) =>
+          tx.earningEvent.create({ data: { mentorId: m, type: "ADJUSTMENT", amountCents: 100000, periodMonth: "2026-01", idempotencyKey: id("selfpay"), availableAt: new Date() } })
+        )
+      ).rejects.toThrow(/row-level security/i);
+    });
+
+    it("AuditLog and the pool ledger are append-only", async () => {
+      await expect(M.prisma.auditLog.deleteMany({ where: { action: "nothing" } })).resolves.toBeDefined(); // no rows → no trigger fire
+      const row = await M.prisma.auditLog.create({ data: { action: "TEST", metadata: {} } });
+      await expect(M.prisma.auditLog.update({ where: { id: row.id }, data: { action: "CHANGED" } })).rejects.toThrow(/append-only/);
+      await expect(M.prisma.auditLog.delete({ where: { id: row.id } })).rejects.toThrow(/append-only/);
+    });
+  });
+
+  // ── Sponsors ────────────────────────────────────────────────────────────────
+
+  describe("sponsor codes", () => {
+    it("counts seats, blocks over-redemption, and the sponsor report never reveals who redeemed", async () => {
+      const token = crypto.randomBytes(24).toString("base64url");
+      const { sha256Hex } = await import("../../backend/src/lib/secure-crypto");
+      const code = `SP-${run}`.toUpperCase();
+      await M.rls.withRls(M.rls.SYSTEM, async (tx: any) => {
+        const s = await tx.sponsor.create({ data: { name: `Law Firm ${run}`, kind: "attorney", reportTokenHash: sha256Hex(token) } });
+        await tx.sponsorCode.create({ data: { sponsorId: s.id, code, planCode: "COMPANION", monthsGranted: 3, seatCount: 1, expiresAt: new Date(Date.now() + 1e10) } });
+      });
+      const [u1, u2] = [await user("SEEKER"), await user("SEEKER")];
+      const r = await M.billing.redeemCode(u1.id, code.toLowerCase());
+      expect(r).toMatchObject({ plan: "COMPANION", months: 3 });
+      await expect(M.billing.redeemCode(u2.id, code)).rejects.toThrow(/seats/);
+      expect((await M.entitlements.getUserEntitlements(u1.id)).plan).toBe("COMPANION");
+
+      // Public sponsor report through the real route.
+      const express = (await import("express")).default;
+      const app = express();
+      app.use("/api/billing", (await import("../../backend/src/routes/billing.routes")).default);
+      const server: Server = await new Promise((res) => {
+        const s = app.listen(0, "127.0.0.1", () => res(s));
+      });
+      const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/billing/sponsor-report?token=${token}`);
+      const body = await res.text();
+      server.close();
+      expect(res.status).toBe(200);
+      expect(JSON.parse(body).codes[0]).toMatchObject({ seatCount: 1, seatsRedeemed: 1 });
+      expect(body).not.toContain(u1.id);
+      expect(body).not.toContain(u1.email);
+    });
+  });
+
+  // ── Webhooks ────────────────────────────────────────────────────────────────
+
+  describe("Stripe webhooks", () => {
+    it("are idempotent: a redelivered invoice.paid creates one payment and one surplus credit", async () => {
+      const seeker = await user("SEEKER");
+      const p999 = await price("cyp999", "COMPANION", 999);
+      const subId = id("sub");
+      const remoteSub = {
+        id: subId,
+        status: "active",
+        pause_collection: null,
+        cancel_at_period_end: false,
+        ended_at: null,
+        current_period_start: Math.floor(Date.now() / 1000) - 86400,
+        current_period_end: Math.floor(Date.now() / 1000) + 29 * 86400,
+        metadata: { userId: seeker.id },
+        customer: id("cus"),
+        items: { data: [{ price: { id: p999.stripePriceId } }] },
+      };
+      stripe.subscriptions.retrieve.mockResolvedValue(remoteSub);
+      const event = {
+        id: id("evt_invoice"),
+        type: "invoice.paid",
+        data: {
+          object: {
+            id: id("in"),
+            subscription: subId,
+            amount_paid: 999,
+            charge: id("ch"),
+            payment_intent: id("pi"),
+            status_transitions: { paid_at: Math.floor(Date.now() / 1000) },
+            lines: { data: [{ period: { start: remoteSub.current_period_start, end: remoteSub.current_period_end } }] },
+          },
+        },
+      };
+      expect(await M.webhooks.processStripeEvent(event)).toBe("processed");
+      expect(await M.webhooks.processStripeEvent(event)).toBe("duplicate");
+      // Concurrent duplicate deliveries.
+      const parallel = await Promise.all([M.webhooks.processStripeEvent({ ...event }), M.webhooks.processStripeEvent({ ...event })]);
+      expect(parallel).toEqual(["duplicate", "duplicate"]);
+
+      const { payments, surplus } = await M.rls.withRls(M.rls.SYSTEM, async (tx: any) => ({
+        payments: await tx.subscriptionPayment.findMany({ where: { stripeInvoiceId: id("in") } }),
+        surplus: await tx.scholarshipPoolEntry.findMany({ where: { idempotencyKey: `surplus:${id("in")}` } }),
+      }));
+      expect(payments).toHaveLength(1);
+      expect(surplus).toHaveLength(1);
+      expect(surplus[0].amountCents).toBe(400); // $9.99 − $5.99 funds the pool
+      expect((await M.entitlements.getUserEntitlements(seeker.id)).plan).toBe("COMPANION");
+    });
+
+    it("a gift checkout delivered twice issues exactly one code", async () => {
+      const buyer = await user("SEEKER");
+      const gift = await M.rls.withRls(M.rls.SYSTEM, (tx: any) => tx.giftCode.create({ data: { purchaserUserId: buyer.id, months: 3, amountCents: 1797, expiresAt: new Date(Date.now() + 1e10) } }));
+      const evt = { id: id("evt_gift"), type: "checkout.session.completed", data: { object: { id: id("cs_gift"), mode: "payment", payment_status: "paid", client_reference_id: buyer.id, customer: null, payment_intent: id("pi_gift"), metadata: { kind: "gift", userId: buyer.id, giftCodeId: gift.id } } } };
+      await M.webhooks.processStripeEvent(evt);
+      await M.webhooks.processStripeEvent({ ...evt, id: id("evt_gift_retry") }); // different event id, same session
+      const after = await M.rls.withRls(M.rls.SYSTEM, (tx: any) => tx.giftCode.findUnique({ where: { id: gift.id } }));
+      expect(after.status).toBe("ISSUED");
+      const mine = await M.billing.listMyGifts(buyer.id);
+      expect(mine[0].code).toMatch(/^GIFT-/);
+      const redeemer = await user("SEEKER");
+      await M.billing.redeemCode(redeemer.id, mine[0].code);
+      await expect(M.billing.redeemCode((await user("SEEKER")).id, mine[0].code)).rejects.toThrow(/already been used/);
+    });
+  });
+
+  // ── Earnings → payout → clawback ────────────────────────────────────────────
+
+  describe("earnings, payouts and clawbacks end to end", () => {
+    it("pays an active Companion mentee once, batches it, and claws back on refund", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const mentor = await user("MENTOR");
+      const seeker = await user("SEEKER");
+      const period = "2026-09";
+      const start = new Date("2026-09-01T00:00:00Z");
+      await withRls(SYSTEM, (tx: any) => tx.mentorCredentialProfile.create({ data: { userId: mentor.id, level: 2 } }));
+      const p599 = await price("c599", "COMPANION", 599);
+      const sub = await withRls(SYSTEM, (tx: any) =>
+        tx.subscription.create({ data: { userId: seeker.id, planId: p599.planId, priceOptionId: p599.id, status: "ACTIVE", source: "STRIPE", currentPeriodStart: start, currentPeriodEnd: new Date("2026-10-01T00:00:00Z") } })
+      );
+      const payment = await withRls(SYSTEM, (tx: any) =>
+        tx.subscriptionPayment.create({ data: { subscriptionId: sub.id, userId: seeker.id, stripeInvoiceId: id("in_e2e"), stripeChargeId: id("ch_e2e"), amountCents: 599, periodStart: start, periodEnd: new Date("2026-10-01T00:00:00Z"), paidAt: start } })
+      );
+      const match = await M.prisma.match.create({ data: { seekerId: seeker.id, mentorId: mentor.id, status: "ACTIVE", activatedAt: start, createdAt: start, conversation: { create: {} } }, include: { conversation: true } });
+      for (const day of [2, 9, 16]) {
+        await M.prisma.message.create({ data: { conversationId: match.conversation.id, senderId: seeker.id, content: "hi", createdAt: new Date(Date.UTC(2026, 8, day, 9)) } });
+        await M.prisma.message.create({ data: { conversationId: match.conversation.id, senderId: mentor.id, content: "here", createdAt: new Date(Date.UTC(2026, 8, day, 10)) } });
+      }
+
+      await M.earnings.finalizeMonth(period, new Date("2026-10-03T00:00:00Z"));
+      await M.earnings.finalizeMonth(period, new Date("2026-10-04T00:00:00Z")); // idempotent re-run
+      const events = await withRls(SYSTEM, (tx: any) => tx.earningEvent.findMany({ where: { mentorId: mentor.id } }));
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ type: "COMPANION_ACTIVE", amountCents: 250, status: "PENDING", paymentId: payment.id });
+      expect(events[0].menteeAlias).toMatch(/^Mentee #/);
+
+      // Refund while still pending → reversed, never paid.
+      stripe.charges.retrieve.mockReset();
+      await M.webhooks.processStripeEvent({ id: id("evt_refund"), type: "charge.refunded", data: { object: { id: id("ch_e2e"), refunded: true, amount_refunded: 599, payment_intent: null, invoice: id("in_e2e") } } });
+      const reversed = await withRls(SYSTEM, (tx: any) => tx.earningEvent.findUnique({ where: { id: events[0].id } }));
+      expect(reversed.status).toBe("REVERSED");
+    });
+
+    it("executes a batch: pays ≥ $25 via an idempotent transfer, rolls over < $25, and claws back after payment", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const [rich, small] = [await user("MENTOR"), await user("MENTOR")];
+      const seeker = await user("SEEKER");
+      const p = await price("c599b", "COMPANION", 599);
+      const sub = await withRls(SYSTEM, (tx: any) => tx.subscription.create({ data: { userId: seeker.id, planId: p.planId, status: "ACTIVE", source: "STRIPE", currentPeriodStart: new Date(), currentPeriodEnd: new Date(Date.now() + 1e9) } }));
+      const pay = await withRls(SYSTEM, (tx: any) => tx.subscriptionPayment.create({ data: { subscriptionId: sub.id, userId: seeker.id, stripeChargeId: id("ch_batch"), amountCents: 599, periodStart: new Date(), periodEnd: new Date(Date.now() + 1e9) } }));
+      await withRls(SYSTEM, async (tx: any) => {
+        for (const m of [rich, small]) {
+          await tx.mentorCredentialProfile.create({ data: { userId: m.id, level: 3 } });
+          await tx.mentorPayoutAccount.create({ data: { userId: m.id, stripeAccountId: id(`acct_${m.id}`), payoutsEnabled: true, detailsSubmitted: true, taxInfoComplete: true, payoutEligible: true } });
+        }
+        await tx.earningEvent.create({ data: { mentorId: rich.id, type: "GUIDE_SESSION", amountCents: 3000, status: "AVAILABLE", periodMonth: "2026-09", idempotencyKey: id("rich1"), availableAt: new Date(), paymentId: pay.id } });
+        await tx.earningEvent.create({ data: { mentorId: small.id, type: "COMPANION_ACTIVE", amountCents: 1000, status: "AVAILABLE", periodMonth: "2026-09", idempotencyKey: id("small1"), availableAt: new Date() } });
+      });
+
+      const { batch, planned } = await M.payouts.createBatch("2026-09", "adminA");
+      expect(planned.find((x: any) => x.mentorId === small.id)).toMatchObject({ status: "SKIP" });
+      await expect(M.payouts.approveBatch("adminA", batch.id)).rejects.toThrow(/different admin/);
+      await M.payouts.approveBatch("adminB", batch.id);
+      const result = await M.payouts.executeBatch("adminB", batch.id);
+      expect(result.failed).toBe(0);
+      const call = stripe.transfers.create.mock.calls.find((c: any[]) => c[0].destination === id(`acct_${rich.id}`));
+      expect(call[0]).toMatchObject({ amount: 3000, currency: "usd" });
+      expect(call[1].idempotencyKey).toMatch(/^payout-/);
+
+      const ev = await withRls(SYSTEM, (tx: any) => tx.earningEvent.findMany({ where: { mentorId: { in: [rich.id, small.id] } } }));
+      expect(ev.find((e: any) => e.mentorId === rich.id).status).toBe("PAID");
+      expect(ev.find((e: any) => e.mentorId === small.id)).toMatchObject({ status: "AVAILABLE", payoutId: null }); // rolls over
+
+      // Dispute after payout → negative clawback, available immediately, nets next time.
+      stripe.charges.retrieve.mockResolvedValue({ id: id("ch_batch"), refunded: false, amount_refunded: 0, payment_intent: null, invoice: null });
+      await M.webhooks.processStripeEvent({ id: id("evt_dispute"), type: "charge.dispute.created", data: { object: { id: id("dp"), charge: id("ch_batch") } } });
+      const claw = await withRls(SYSTEM, (tx: any) => tx.earningEvent.findMany({ where: { mentorId: rich.id, type: "CLAWBACK" } }));
+      expect(claw).toHaveLength(1);
+      expect(claw[0]).toMatchObject({ amountCents: -3000, status: "AVAILABLE" });
+    });
+  });
+
+  // ── Scholarships & jobs ─────────────────────────────────────────────────────
+
+  describe("Pay It Forward scholarships", () => {
+    it("auto-approves from a funded pool, grants a month, debits the ledger and counts toward 'months gifted'", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      await withRls(SYSTEM, (tx: any) => tx.scholarshipPoolEntry.create({ data: { type: "DONATION", amountCents: 5000, idempotencyKey: id("donation") } }));
+      const before = await withRls(SYSTEM, (tx: any) => M.billing.monthsGiftedInMonth(tx));
+      const seeker = await user("SEEKER", new Date(Date.now() - 90 * 86_400_000));
+      const r = await M.billing.requestScholarship(seeker.id, "Lost my job last month and can't cover it right now.");
+      expect(r.status).toBe("APPROVED");
+      expect((await M.entitlements.getUserEntitlements(seeker.id)).plan).toBe("COMPANION");
+      expect(await withRls(SYSTEM, (tx: any) => M.billing.monthsGiftedInMonth(tx))).toBe(before + 1);
+      await expect(M.billing.requestScholarship(seeker.id, "asking again for another month please")).rejects.toThrow(/active plan/);
+    });
+  });
+
+  describe("job runner", () => {
+    it("runs the nightly job end to end under its lease lock", async () => {
+      const { JOBS } = await import("../../backend/src/jobs/run");
+      const out: any = await JOBS.nightly(new Date());
+      expect(out).toHaveProperty("released");
+      expect(out).toHaveProperty("credentials");
+    });
+  });
+
+  // ── Credential expiry ───────────────────────────────────────────────────────
+
+  describe("credential expiry", () => {
+    it("downgrades a Credentialed Guide to Level 2 and hands Guide mentees off gracefully", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const guide = await user("MENTOR");
+      const mentee = await user("SEEKER");
+      const guidePrice = await price("g1999", "GUIDE", 1999);
+      const sub = await withRls(SYSTEM, async (tx: any) => {
+        await tx.mentorCredentialProfile.create({ data: { userId: guide.id, level: 3 } });
+        await tx.externalCredential.create({ data: { userId: guide.id, credentialType: "LPC", issuingBody: "Board", credentialNumberEnc: "v1:a:b:c", expiresAt: new Date(Date.now() - 3600_000), status: "VERIFIED" } });
+        return tx.subscription.create({ data: { userId: mentee.id, planId: guidePrice.planId, priceOptionId: guidePrice.id, status: "ACTIVE", source: "STRIPE", currentPeriodStart: new Date(), currentPeriodEnd: new Date(Date.now() + 2e9), liveSessionsUsed: 1 } });
+      });
+      const match = await M.prisma.match.create({ data: { seekerId: mentee.id, mentorId: guide.id, status: "ACTIVE", activatedAt: new Date() } });
+      const session = await withRls(SYSTEM, (tx: any) => tx.liveSession.create({ data: { menteeId: mentee.id, mentorId: guide.id, subscriptionId: sub.id, startsAt: new Date(Date.now() + 3 * 86_400_000), mode: "VIDEO" } }));
+
+      await M.credJobs.credentialExpiryJob();
+
+      const after = await withRls(SYSTEM, async (tx: any) => ({
+        profile: await tx.mentorCredentialProfile.findUnique({ where: { userId: guide.id } }),
+        session: await tx.liveSession.findUnique({ where: { id: session.id } }),
+        sub: await tx.subscription.findUnique({ where: { id: sub.id } }),
+      }));
+      expect(after.profile.level).toBe(2);
+      expect(after.session.status).toBe("CANCELED");
+      expect(after.sub.liveSessionsUsed).toBe(0); // allowance refunded
+      expect((await M.prisma.match.findUnique({ where: { id: match.id } })).status).toBe("PAUSED");
+    });
+  });
+});

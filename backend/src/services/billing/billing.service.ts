@@ -405,7 +405,7 @@ export async function requestScholarship(userId: string, reason: string): Promis
 
   return withRls(SYSTEM, async (tx) => {
     // Serialize auto-approval so two concurrent requests can't overdraw the pool.
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('scholarship_pool'))`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('scholarship_pool'))`;
     const open = await tx.scholarshipRequest.findFirst({ where: { userId, status: "PENDING" } });
     if (open) throw new BillingError("You already have a request waiting for review.", 409);
     const subs = await loadSubscriptions(tx, userId);
@@ -430,7 +430,7 @@ export async function requestScholarship(userId: string, reason: string): Promis
 
 export async function reviewScholarship(adminId: string, requestId: string, decision: "APPROVED" | "DENIED"): Promise<void> {
   await withRls(adminCtx(adminId), async (tx) => {
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('scholarship_pool'))`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('scholarship_pool'))`;
     const req = await tx.scholarshipRequest.findUnique({ where: { id: requestId } });
     if (!req || req.status !== "PENDING") throw new BillingError("Request is not pending.", 409);
     if (decision === "DENIED") {

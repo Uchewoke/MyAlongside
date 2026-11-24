@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { apiFetch } from "@/lib/api-client";
+import { EscalateButton } from "@/components/monetization/Shared";
 import { useAuthStore } from "@/store/useAuthStore";
 import { avatarOrFallback } from "@/lib/avatar";
 import { clsx } from "clsx";
@@ -41,6 +42,7 @@ interface ConversationMessage {
 
 interface ConversationData {
   id: string;
+  matchId: string;
   match: {
     seekerId: string;
     mentorId: string;
@@ -191,6 +193,7 @@ export default function ChatPage() {
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [inCall, setInCall] = useState(false);
+  const [paywalled, setPaywalled] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const loadConversation = useCallback(async () => {
@@ -240,6 +243,7 @@ export default function ChatPage() {
     });
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
+      if (res.status === 402 && body.code === "PAYWALL") setPaywalled(true);
       throw new Error(body.error ?? "Couldn't send that message.");
     }
     await loadConversation();
@@ -360,6 +364,7 @@ export default function ChatPage() {
           </div>
 
           <div className="flex items-center gap-1">
+            <EscalateButton matchId={conversation.matchId} />
             {/* Video call button */}
             <button
               onClick={inCall ? endCall : startCall}
@@ -402,7 +407,11 @@ export default function ChatPage() {
 
         {/* Messages */}
         <div className="flex-1 overflow-y-auto space-y-3 p-4">
-          {error && (
+          {paywalled ? (
+            <p className="mx-auto max-w-md rounded-xl bg-brand-50 px-4 py-3 text-center text-sm text-brand-800">
+              Your free trial has ended. <Link href="/pricing" className="font-semibold underline">Choose a plan</Link> (from a few dollars a month, or ask for a free month) to keep talking.
+            </p>
+          ) : error && (
             <p className="text-center text-xs text-red-500">{error}</p>
           )}
           {conversation.messages.length === 0 && (

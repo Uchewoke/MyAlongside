@@ -1,0 +1,102 @@
+"use client";
+
+import { useState } from "react";
+import { AlertTriangle, BadgeCheck, LifeBuoy, X } from "lucide-react";
+import { api, DISCLAIMER } from "@/lib/monetization";
+
+export function Disclaimer({ className = "" }: { className?: string }) {
+  return (
+    <p className={`rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-relaxed text-amber-900 ${className}`} role="note">
+      {DISCLAIMER}
+    </p>
+  );
+}
+
+export interface PublicCredential {
+  level: number;
+  levelName: string;
+  badges: string[];
+}
+
+/** Level + lived-experience badges. Never legal names, credential numbers or documents. */
+export function CredentialBadges({ credential }: { credential?: PublicCredential | null }) {
+  if (!credential || credential.badges.length === 0) return null;
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {credential.badges.map((b, i) => (
+        <span
+          key={b}
+          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium ${
+            i === 0 && credential.level >= 1 ? "bg-brand-50 text-brand-700 ring-1 ring-brand-200" : "bg-stone-100 text-stone-700"
+          }`}
+        >
+          {i === 0 && credential.level >= 1 ? <BadgeCheck className="h-3.5 w-3.5" aria-hidden /> : null}
+          {b}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * The in-app crisis "Escalate" button. Always shows 988/911 first, then
+ * alerts the MyAlongside safety team.
+ */
+export function EscalateButton({ matchId }: { matchId: string }) {
+  const [open, setOpen] = useState(false);
+  const [note, setNote] = useState("");
+  const [state, setState] = useState<"idle" | "sending" | "sent" | "error">("idle");
+
+  async function escalate() {
+    setState("sending");
+    try {
+      await api("/api/credentialing/escalate", { method: "POST", body: { matchId, note } });
+      setState("sent");
+    } catch {
+      setState("error");
+    }
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+      >
+        <LifeBuoy className="h-4 w-4" aria-hidden /> Escalate
+      </button>
+      {open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/50 p-4" role="dialog" aria-modal="true" aria-labelledby="escalate-title">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-start justify-between">
+              <h2 id="escalate-title" className="flex items-center gap-2 text-lg font-bold text-stone-900">
+                <AlertTriangle className="h-5 w-5 text-rose-600" aria-hidden /> Someone may be in crisis
+              </h2>
+              <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="rounded-lg p-1 text-stone-400 hover:bg-stone-100">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <ul className="mt-4 space-y-2 text-sm text-stone-700">
+              <li><strong>Immediate danger?</strong> Call <a className="font-semibold text-rose-700 underline" href="tel:911">911</a> now.</li>
+              <li><strong>Thoughts of suicide or emotional crisis?</strong> Call or text <a className="font-semibold text-rose-700 underline" href="tel:988">988</a> (Suicide &amp; Crisis Lifeline), any time.</li>
+              <li>Stay with them in the chat and share these numbers.</li>
+            </ul>
+            {state === "sent" ? (
+              <p className="mt-5 rounded-xl bg-emerald-50 px-3 py-2 text-sm text-emerald-800">The MyAlongside safety team has been alerted and will follow up.</p>
+            ) : (
+              <>
+                <label className="mt-5 block text-xs font-medium text-stone-600" htmlFor="escalate-note">What&apos;s happening? (optional, goes to the safety team only)</label>
+                <textarea id="escalate-note" className="input-field mt-1 h-20" value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} />
+                {state === "error" && <p className="mt-2 text-xs text-rose-700">Couldn&apos;t reach the safety team. Please still share 988 / 911.</p>}
+                <button type="button" onClick={() => void escalate()} disabled={state === "sending"} className="mt-4 w-full rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-50">
+                  {state === "sending" ? "Alerting…" : "Alert the safety team"}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

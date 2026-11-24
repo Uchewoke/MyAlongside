@@ -158,7 +158,7 @@ async function balances(tx: Tx): Promise<{ balances: MentorBalance[]; eventIds: 
 export async function createBatch(periodMonth: string, createdById: string | null) {
   const config = await getMonetizationConfig();
   return withRls(createdById ? adminCtx(createdById) : SYSTEM, async (tx) => {
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('payout_batch'))`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('payout_batch'))`;
     const open = await tx.payoutBatch.findFirst({ where: { status: { in: ["DRAFT", "APPROVED", "EXECUTING"] } } });
     if (open) throw new PayoutError(`Batch ${open.id} (${open.periodMonth}) is still ${open.status.toLowerCase()}.`, 409);
     const { balances: bals, eventIds } = await balances(tx);

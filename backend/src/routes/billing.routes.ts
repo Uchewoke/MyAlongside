@@ -10,9 +10,9 @@ import { requireFlag } from "../middleware/feature-flag.middleware";
 import type { AuthRequest } from "../middleware/auth.middleware";
 import { handle, parse, clientIp } from "../lib/http";
 import { withRls, SYSTEM } from "../lib/rls";
-import { isFeatureEnabled } from "../lib/platform-settings";
+import { isFeatureEnabled, getMonetizationConfig, getAllFlags } from "../lib/platform-settings";
 import { sha256Hex } from "../lib/secure-crypto";
-import { DISCLAIMER } from "../config/monetization";
+import { DISCLAIMER, MENTOR_LEVEL_NAMES } from "../config/monetization";
 import { listPublicCatalog } from "../services/billing/catalog";
 import { getUserEntitlements } from "../services/billing/entitlements";
 import * as billing from "../services/billing/billing.service";
@@ -36,6 +36,46 @@ router.get(
     if (!enabled) return { enabled: false, plans: [], disclaimer: DISCLAIMER };
     const [plans, monthsGifted] = await withRls(SYSTEM, async (tx) => [await listPublicCatalog(tx), await billing.monthsGiftedInMonth(tx)] as const);
     return { enabled: true, plans, monthsGiftedThisMonth: monthsGifted, disclaimer: DISCLAIMER };
+  })
+);
+
+/** Which features are live — lets the web app hide new navigation while flags are off. */
+router.get("/features", Permission.public(), handle(async () => getAllFlags()));
+
+/** Public mentor pay + ladder terms for /mentors/earn (always available; it's marketing copy). */
+router.get(
+  "/mentor-terms",
+  Permission.public(),
+  handle(async () => {
+    const c = await getMonetizationConfig();
+    return {
+      payouts: {
+        companionActiveMenteeCents: c.payouts.companionActiveMenteeCents,
+        guideActiveMenteeCents: c.payouts.guideActiveMenteeCents,
+        guideSessionCents: c.payouts.guideSessionCents,
+        guideSessionMinMinutes: c.payouts.guideSessionMinMinutes,
+        retentionBonusCents: c.payouts.retentionBonusCents,
+        retentionConsecutiveMonths: c.payouts.retentionConsecutiveMonths,
+        qualityBonusPercent: c.payouts.qualityBonusPercent,
+        qualityMinRating: c.payouts.qualityMinRating,
+        qualityMinRatings: c.payouts.qualityMinRatings,
+        activeMinWeeks: c.payouts.activeMinWeeks,
+        pendingDays: c.payouts.pendingDays,
+        minPayoutCents: c.payouts.minPayoutCents,
+        payoutDayOfMonth: c.payouts.payoutDayOfMonth,
+        caps: c.payouts.caps,
+      },
+      credentialing: {
+        quizPassPercent: c.credentialing.quizPassPercent,
+        probationDays: c.credentialing.probationDays,
+        level2MinMentoringHours: c.credentialing.level2MinMentoringHours,
+        level2MinRating: c.credentialing.level2MinRating,
+        level2MinRatings: c.credentialing.level2MinRatings,
+        supervisorReviewsRequired: c.credentialing.supervisorReviewsRequired,
+      },
+      levels: MENTOR_LEVEL_NAMES,
+      disclaimer: DISCLAIMER,
+    };
   })
 );
 

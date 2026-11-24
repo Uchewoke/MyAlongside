@@ -39,7 +39,7 @@ const FINALIZE_AFTER_DAY = 3;
 async function withJobLock<T>(name: string, fn: () => Promise<T>, leaseMinutes = 120): Promise<T | "locked"> {
   const key = `job-lock:${name}`;
   const claimed = await withRls(SYSTEM, async (tx) => {
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
     const row = await tx.platformSetting.findUnique({ where: { key } });
     const until = row ? Date.parse(String((row.value as any)?.until)) : 0;
     if (until > Date.now()) return false;

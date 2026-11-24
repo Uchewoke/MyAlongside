@@ -20,6 +20,12 @@ const navItems = [
   { href: "/marketing/leads", label: "Mentor Leads" },
   { href: "/marketing/match", label: "Match Finder" },
   { href: "/marketing/team", label: "AI Marketing Team" },
+  { href: "/monetization", label: "Monetization" },
+  { href: "/monetization/pricing", label: "Plans & Prices" },
+  { href: "/monetization/sponsors", label: "Sponsors & Scholarships" },
+  { href: "/monetization/credentialing", label: "Credentialing" },
+  { href: "/monetization/safety", label: "Safety & Audits" },
+  { href: "/monetization/payouts", label: "Payouts" },
 ];
 
 export function AdminShell({ children, user }: AdminShellProps) {

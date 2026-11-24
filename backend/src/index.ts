@@ -18,7 +18,11 @@ import opsRoutes from "./routes/ops.routes";
 import mfaRoutes from "./routes/mfa.routes";
 import adminRoutes from "./routes/admin.routes";
 import billingRoutes from "./routes/billing.routes";
+import credentialingRoutes from "./routes/credentialing.routes";
 import { handleStripeWebhook, handleStripeConnectWebhook } from "./controllers/stripe.controller";
+import { backgroundCheckWebhook, serveSignedFile, uploadCredentialDocumentRaw } from "./controllers/raw-body.controller";
+import { requireAuth, requireRole } from "./middleware/auth.middleware";
+import { MAX_DOCUMENT_BYTES } from "./lib/document-storage";
 import { requestId, sanitizeInputs } from "./middleware/security.middleware";
 import { declarePublic, denyUndeclared } from "./middleware/permissions.middleware";
 
@@ -135,6 +139,26 @@ app.post(
   handleStripeConnectWebhook
 );
 
+// ── Credentialing raw-body routes (before the JSON parser) ────────────────────
+// Background-check vendor webhook: authenticated by the vendor's signature.
+app.post(
+  "/api/credentialing/webhooks/background",
+  declarePublic,
+  express.raw({ type: "application/json", limit: "256kb" }),
+  backgroundCheckWebhook
+);
+// Credential document upload: Bearer auth + MENTOR role enforced here.
+app.put(
+  "/api/credentialing/credentials/:id/document",
+  declarePublic,
+  requireAuth,
+  requireRole("MENTOR"),
+  express.raw({ type: ["application/pdf", "image/png", "image/jpeg", "image/webp"], limit: MAX_DOCUMENT_BYTES }),
+  uploadCredentialDocumentRaw
+);
+// Private documents: the HMAC-signed, 5-minute token IS the authorization.
+app.get("/api/files/:token", declarePublic, serveSignedFile);
+
 // ── Body parsing ──────────────────────────────────────────────────────────────
 app.use(express.json({ limit: "64kb" }));
 
@@ -164,6 +188,7 @@ app.use("/api/marketing", marketingRoutes);
 app.use("/api/ops", opsRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/billing", billingRoutes);
+app.use("/api/credentialing", credentialingRoutes);
 
 // ── Deny by default ───────────────────────────────────────────────────────────
 // Fail-closed safety net: any request that matched a route but never ran a

@@ -5,6 +5,7 @@ import { AuthRequest } from "../middleware/auth.middleware";
 import { rankMentors } from "../lib/mentor-ranking";
 import { getUserEntitlements } from "../services/billing/entitlements";
 import { filterEligibleMentorIds, matchingPolicyFor } from "../services/matching/eligibility";
+import { publicCredentialsFor } from "../services/credentialing/credentialing.service";
 
 const listSchema = z.object({
   lifeEvent: z.string().optional(),
@@ -72,7 +73,8 @@ export async function listMentors(req: Request, res: Response): Promise<void> {
     prisma.user.count({ where }),
   ]);
 
-  res.json({ mentors, total, page, pages: Math.ceil(total / limit) });
+  const creds = await publicCredentialsFor(mentors.map((m: any) => m.id));
+  res.json({ mentors: mentors.map((m: any) => ({ ...m, credential: creds.get(m.id) ?? null })), total, page, pages: Math.ceil(total / limit) });
 }
 
 export async function getMentor(req: Request, res: Response): Promise<void> {
@@ -104,7 +106,8 @@ export async function getMentor(req: Request, res: Response): Promise<void> {
     return;
   }
 
-  res.json(mentor);
+  const creds = await publicCredentialsFor([mentor.id]);
+  res.json({ ...mentor, credential: creds.get(mentor.id) ?? null });
 }
 
 export async function rankedMentorSearch(req: AuthRequest, res: Response): Promise<void> {
@@ -208,7 +211,7 @@ export async function rankedMentorSearch(req: AuthRequest, res: Response): Promi
     query: q ?? "",
     filters: { selectedLifeEvents, availability: availability ?? "ANY" },
     interpretation: ranked.interpretation,
-    mentors: ranked.mentors,
+    mentors: await withCredentials(ranked.mentors),
   });
 }
 
@@ -224,4 +227,9 @@ async function eligibleMentorIdsForSeeker(req: AuthRequest, where: object): Prom
   const candidates = await prisma.user.findMany({ where: where as any, select: { id: true } });
   const allowed = await filterEligibleMentorIds(policy, candidates.map((c: { id: string }) => c.id));
   return [...allowed];
+}
+
+async function withCredentials<T extends { id: string }>(mentors: T[]): Promise<(T & { credential: unknown })[]> {
+  const creds = await publicCredentialsFor(mentors.map((m) => m.id));
+  return mentors.map((m) => ({ ...m, credential: creds.get(m.id) ?? null }));
 }

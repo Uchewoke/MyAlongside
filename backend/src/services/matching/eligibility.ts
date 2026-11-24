@@ -1,0 +1,105 @@
+/**
+ * Which mentors a seeker may be matched with.
+ *
+ *   Trial (First Steps)  → Verified Peer (L1) or higher
+ *   Companion / Pass     → Certified (L2) or higher
+ *   Guide                → Credentialed Guide (L3) only
+ *
+ * Level filtering applies only when BOTH pricing_v2 and credentialing_v2 are
+ * on (without credentialing there are no levels). Caps (15 Companion / 8
+ * Guide active mentees) apply with credentialing_v2; otherwise the legacy
+ * MentorProfile.maxSeekers is untouched (enforced nowhere today, as before).
+ */
+
+import type { MonetizationConfig, PlanEntitlements } from "../../config/monetization";
+import { prisma } from "../../lib/prisma";
+import { withRls, SYSTEM } from "../../lib/rls";
+import { getMonetizationConfig, isFeatureEnabled } from "../../lib/platform-settings";
+
+export interface MentorEligibilityInput {
+  level: number;
+  matchingPaused: boolean;
+  activeCompanionMentees: number;
+  activeGuideMentees: number;
+}
+
+export type IneligibleReason = "LEVEL_TOO_LOW" | "MATCHING_PAUSED" | "AT_CAPACITY" | null;
+
+export function mentorIneligibleReason(
+  mentor: MentorEligibilityInput,
+  entitlements: Pick<PlanEntitlements, "minMentorLevel" | "requiresCredentialedMentor">,
+  caps: MonetizationConfig["payouts"]["caps"]
+): IneligibleReason {
+  if (mentor.matchingPaused) return "MATCHING_PAUSED";
+  const minLevel = entitlements.requiresCredentialedMentor ? Math.max(3, entitlements.minMentorLevel) : entitlements.minMentorLevel;
+  if (mentor.level < minLevel) return "LEVEL_TOO_LOW";
+  if (entitlements.requiresCredentialedMentor) {
+    if (mentor.activeGuideMentees >= caps.guideMentees) return "AT_CAPACITY";
+  } else if (mentor.activeCompanionMentees >= caps.companionMentees) {
+    return "AT_CAPACITY";
+  }
+  return null;
+}
+
+/** Level + pause state + current load for a set of mentors. */
+export async function loadMentorEligibility(mentorIds: string[]): Promise<Map<string, MentorEligibilityInput>> {
+  const out = new Map<string, MentorEligibilityInput>();
+  if (mentorIds.length === 0) return out;
+  const profiles = await withRls(SYSTEM, (tx) => tx.mentorCredentialProfile.findMany({ where: { userId: { in: mentorIds } } }));
+  const byUser = new Map(profiles.map((p: any) => [p.userId, p]));
+
+  // Active load per mentor: ACTIVE matches whose seeker holds a live Guide plan count as Guide.
+  const matches = await prisma.match.findMany({
+    where: { mentorId: { in: mentorIds }, status: "ACTIVE" },
+    select: { mentorId: true, seekerId: true },
+  });
+  const seekerIds = [...new Set(matches.map((m) => m.seekerId))];
+  const guideSeekers = new Set<string>();
+  if (seekerIds.length) {
+    const now = new Date();
+    const subs = await withRls(SYSTEM, (tx) =>
+      tx.subscription.findMany({
+        where: { userId: { in: seekerIds }, status: { in: ["ACTIVE", "PAST_DUE", "TRIALING"] }, currentPeriodEnd: { gt: now }, plan: { code: "GUIDE" } },
+        select: { userId: true },
+      })
+    );
+    subs.forEach((s: any) => guideSeekers.add(s.userId));
+  }
+
+  for (const id of mentorIds) {
+    const p: any = byUser.get(id);
+    const mine = matches.filter((m) => m.mentorId === id);
+    const guide = mine.filter((m) => guideSeekers.has(m.seekerId)).length;
+    out.set(id, {
+      level: p?.level ?? 0,
+      matchingPaused: p?.matchingPaused ?? false,
+      activeGuideMentees: guide,
+      activeCompanionMentees: mine.length - guide,
+    });
+  }
+  return out;
+}
+
+export interface MatchingPolicy {
+  enforced: boolean;
+  entitlements: PlanEntitlements;
+  config: MonetizationConfig;
+}
+
+export async function matchingPolicyFor(entitlements: PlanEntitlements): Promise<MatchingPolicy> {
+  const [pricing, credentialing, config] = await Promise.all([
+    isFeatureEnabled("pricing_v2"),
+    isFeatureEnabled("credentialing_v2"),
+    getMonetizationConfig(),
+  ]);
+  return { enforced: pricing && credentialing, entitlements, config };
+}
+
+/** Filter a mentor id list down to the ones this seeker may match with. */
+export async function filterEligibleMentorIds(policy: MatchingPolicy, mentorIds: string[]): Promise<Set<string>> {
+  if (!policy.enforced) return new Set(mentorIds);
+  const map = await loadMentorEligibility(mentorIds);
+  return new Set(
+    mentorIds.filter((id) => mentorIneligibleReason(map.get(id)!, policy.entitlements, policy.config.payouts.caps) === null)
+  );
+}

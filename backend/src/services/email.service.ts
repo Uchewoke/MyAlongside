@@ -59,3 +59,25 @@ export async function sendPasswordResetEmail(
 
   return sendEmail(to, "Reset your MyAlongside password", html, text);
 }
+
+/**
+ * Plain notification email (gift codes, reminders, credential expiry, Journey
+ * Pass prompts). Paragraphs are escaped; the optional CTA renders as a button.
+ */
+export async function sendNotificationEmail(
+  to: string,
+  subject: string,
+  paragraphs: string[],
+  cta?: { label: string; url: string }
+): Promise<boolean> {
+  const body = paragraphs
+    .map((p) => `<p style="font-size:14px;line-height:1.6">${escapeHtml(p)}</p>`)
+    .join("\n");
+  const button = cta
+    ? `<p style="margin:24px 0"><a href="${escapeHtml(cta.url)}" style="background:#0E7C7B;color:#fff;text-decoration:none;padding:11px 18px;border-radius:9px;font-weight:600;font-size:14px">${escapeHtml(cta.label)}</a></p>`
+    : "";
+  const html = `<div style="font-family:system-ui,sans-serif;max-width:520px;margin:0 auto;color:#1a1a1a">
+    <h2 style="margin:0 0 12px;font-size:20px">${escapeHtml(subject)}</h2>${body}${button}</div>`;
+  const text = [...paragraphs, cta ? `${cta.label}: ${cta.url}` : ""].filter(Boolean).join("\n\n");
+  return sendEmail(to, subject, html, text);
+}

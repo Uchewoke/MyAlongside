@@ -2,6 +2,7 @@ import { Response } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
 import { AuthRequest } from "../middleware/auth.middleware";
+import { getUserEntitlements } from "../services/billing/entitlements";
 
 const sendSchema = z.object({
   content: z.string().min(1).max(4000),
@@ -99,6 +100,15 @@ export async function sendMessage(req: AuthRequest, res: Response): Promise<void
   if (status === "COMPLETED" || status === "DECLINED") {
     res.status(400).json({ error: "Cannot send messages to an inactive match." });
     return;
+  }
+
+  // pricing_v2: seekers need the canChat entitlement (no-op when the flag is off).
+  if (userId === seekerId) {
+    const ent = await getUserEntitlements(userId);
+    if (!ent.entitlements.canChat) {
+      res.status(402).json({ error: "Your free trial has ended. Choose a plan to keep chatting.", code: "PAYWALL", plan: ent.plan });
+      return;
+    }
   }
 
   const message = await prisma.message.create({

@@ -17,7 +17,8 @@ import marketingRoutes from "./routes/marketing.routes";
 import opsRoutes from "./routes/ops.routes";
 import mfaRoutes from "./routes/mfa.routes";
 import adminRoutes from "./routes/admin.routes";
-import { handleStripeWebhook } from "./controllers/stripe.controller";
+import billingRoutes from "./routes/billing.routes";
+import { handleStripeWebhook, handleStripeConnectWebhook } from "./controllers/stripe.controller";
 import { requestId, sanitizeInputs } from "./middleware/security.middleware";
 import { declarePublic, denyUndeclared } from "./middleware/permissions.middleware";
 
@@ -127,6 +128,12 @@ app.post(
   express.raw({ type: "application/json" }),
   handleStripeWebhook
 );
+app.post(
+  "/api/stripe/connect-webhook",
+  declarePublic,
+  express.raw({ type: "application/json" }),
+  handleStripeConnectWebhook
+);
 
 // ── Body parsing ──────────────────────────────────────────────────────────────
 app.use(express.json({ limit: "64kb" }));
@@ -156,6 +163,7 @@ app.use("/api/stripe-portal", stripePortalRoutes);
 app.use("/api/marketing", marketingRoutes);
 app.use("/api/ops", opsRoutes);
 app.use("/api/admin", adminRoutes);
+app.use("/api/billing", billingRoutes);
 
 // ── Deny by default ───────────────────────────────────────────────────────────
 // Fail-closed safety net: any request that matched a route but never ran a

@@ -54,7 +54,15 @@ export async function withRls<T>(
   return prisma.$transaction(
     async (tx) => {
       await tx.$queryRaw`SELECT set_config('app.role', ${ctx.role}, true), set_config('app.user_id', ${ctx.userId ?? ""}, true)`;
-      return activeTx.run(tx as unknown as Tx, () => fn(tx as unknown as Tx));
+      // The async context follows every promise started inside fn, including
+      // fire-and-forget work that outlives the transaction. Mark it closed when
+      // fn settles so such work never tries to use a finished transaction.
+      const holder = { tx: tx as unknown as Tx, open: true };
+      try {
+        return await activeTx.run(holder, () => fn(holder.tx));
+      } finally {
+        holder.open = false;
+      }
     },
     { timeout: options.timeoutMs ?? 15_000, maxWait: 10_000 }
   );
@@ -66,8 +74,9 @@ export async function withRls<T>(
  * transaction, which would need a second pool connection while the first is
  * held, and can time out under load.
  */
-const activeTx = new AsyncLocalStorage<Tx>();
+const activeTx = new AsyncLocalStorage<{ tx: Tx; open: boolean }>();
 
 export function currentRlsTx(): Tx | undefined {
-  return activeTx.getStore();
+  const store = activeTx.getStore();
+  return store?.open ? store.tx : undefined;
 }

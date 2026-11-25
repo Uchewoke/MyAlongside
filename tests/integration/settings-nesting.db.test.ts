@@ -68,6 +68,19 @@ describe.skipIf(!URL_)("settings inside transactions (1-connection pool)", () =>
     expect((await M.settings.getMonetizationConfig()).payouts.targetPayoutPercentOfNetRevenue).toBe(42);
   }, 30_000);
 
+  it("fire-and-forget work that outlives a transaction doesn't try to reuse it (review 3 #5)", async () => {
+    let later!: Promise<number>;
+    await M.rls.withRls(M.rls.SYSTEM, async () => {
+      // Started inside the transaction, not awaited; runs after it commits.
+      later = new Promise((r) => setTimeout(r, 200)).then(async () => {
+        M.settings.invalidateSettingsCache();
+        expect(M.rls.currentRlsTx()).toBeUndefined();
+        return (await M.settings.getMonetizationConfig()).payouts.targetPayoutPercentOfNetRevenue;
+      });
+    });
+    await expect(later).resolves.toBe(42); // old code: "Transaction already closed"
+  }, 30_000);
+
   it("never caches values read inside a transaction (it might roll back)", async () => {
     M.settings.invalidateSettingsCache();
     await expect(

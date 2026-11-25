@@ -42,8 +42,11 @@ export function parse<T extends ZodTypeAny>(schema: T, data: unknown): z.infer<T
   return result.data;
 }
 
+/**
+ * The client address as verified by our proxy. index.ts sets `trust proxy 1`,
+ * so Express derives req.ip from the hop Nginx appended. Never read the
+ * leftmost X-Forwarded-For entry: the client controls it.
+ */
 export function clientIp(req: Request): string | undefined {
-  const fwd = req.headers["x-forwarded-for"];
-  if (typeof fwd === "string") return fwd.split(",")[0].trim();
   return req.ip ?? req.socket?.remoteAddress;
 }

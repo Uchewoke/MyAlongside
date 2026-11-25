@@ -73,10 +73,10 @@ export interface AuditEntry {
   afterState?: Record<string, unknown> | null;
 }
 
+// req.ip honors `trust proxy 1` (index.ts): the proxy-verified address. The
+// leftmost X-Forwarded-For entry is client-controlled, so it's never used.
 function extractIp(req: Request): string | undefined {
-  const fwd = req.headers["x-forwarded-for"];
-  if (typeof fwd === "string") return fwd.split(",")[0].trim();
-  return req.socket?.remoteAddress;
+  return req.ip ?? req.socket?.remoteAddress;
 }
 
 /** Extract IP + UA from an Express request for use in audit entries. */

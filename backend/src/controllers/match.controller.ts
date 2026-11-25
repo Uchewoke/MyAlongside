@@ -164,12 +164,31 @@ export async function updateMatchStatus(req: AuthRequest, res: Response): Promis
   }
 
   const next = parsed.data.status;
+  const becomingActive = next === "ACTIVE" && match.status !== "ACTIVE";
+
+  // Moving into ACTIVE takes a seat with the mentor, so it gets the same
+  // level/caps check as creating a match (no-op while the flags are off).
+  if (becomingActive) {
+    const ent = await getUserEntitlements(match.seekerId);
+    const policy = await matchingPolicyFor(ent.entitlements);
+    if (policy.enforced) {
+      const eligibility = (await loadMentorEligibility([match.mentorId])).get(match.mentorId)!;
+      const reason = mentorIneligibleReason(eligibility, ent.entitlements, policy.config.payouts.caps);
+      if (reason) {
+        res.status(403).json({ error: "This mentor isn't available for this plan right now.", code: reason });
+        return;
+      }
+    }
+  }
+
   const updated = await prisma.match.update({
     where: { id },
     data: {
       status: next,
       // Mentor-switch pro-rating and caps read these timestamps.
-      ...(next === "ACTIVE" && !match.activatedAt ? { activatedAt: new Date() } : {}),
+      ...(becomingActive && !match.activatedAt ? { activatedAt: new Date() } : {}),
+      // Reopening clears the end date, otherwise earnings stop at the old end.
+      ...(becomingActive && match.endedAt ? { endedAt: null } : {}),
       ...((next === "COMPLETED" || next === "DECLINED") && !match.endedAt ? { endedAt: new Date() } : {}),
     },
   });

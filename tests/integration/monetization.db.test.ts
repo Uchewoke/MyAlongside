@@ -601,6 +601,49 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
     });
   });
 
+  describe("review #6: reopening a match", () => {
+    const call = async (fn: any, req: any) => {
+      const out: any = { status: 200 };
+      await fn(req, { status: (c: number) => ((out.status = c), { json: (b: any) => (out.body = b) }), json: (b: any) => (out.body = b) });
+      return out;
+    };
+
+    it("clears the old end date so the pair earns again", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const { updateMatchStatus } = await import("../../backend/src/controllers/match.controller");
+      const mentor = await user("MENTOR");
+      const seeker = await user("SEEKER");
+      await withRls(SYSTEM, (tx: any) => tx.mentorCredentialProfile.create({ data: { userId: mentor.id, level: 2 } }));
+      const p = await price("c599reopen", "COMPANION", 599);
+      await withRls(SYSTEM, (tx: any) => tx.subscription.create({ data: { userId: seeker.id, planId: p.planId, status: "ACTIVE", source: "STRIPE", currentPeriodStart: new Date(), currentPeriodEnd: new Date(Date.now() + 1e9) } }));
+      const longAgo = new Date(Date.now() - 120 * 86_400_000);
+      const match = await M.prisma.match.create({ data: { seekerId: seeker.id, mentorId: mentor.id, status: "COMPLETED", createdAt: longAgo, activatedAt: longAgo, endedAt: new Date(longAgo.getTime() + 7 * 86_400_000), conversation: { create: {} } } });
+
+      const res = await call(updateMatchStatus, { params: { id: match.id }, body: { status: "ACTIVE" }, auth: { sub: seeker.id, role: "SEEKER", jti: "j" } });
+      expect(res.status).toBe(200);
+      expect(res.body.endedAt).toBeNull();
+
+      const { pairs } = await M.earnings.evaluateMonth(M.billing.monthKey(new Date()), mentor.id);
+      expect(pairs.map((x: any) => x.menteeId)).toContain(seeker.id);
+    });
+
+    it("re-checks the mentor's level and caps when a match becomes active again", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const { updateMatchStatus } = await import("../../backend/src/controllers/match.controller");
+      const mentor = await user("MENTOR");
+      const seeker = await user("SEEKER");
+      await withRls(SYSTEM, (tx: any) => tx.mentorCredentialProfile.create({ data: { userId: mentor.id, level: 2 } }));
+      const gp = await price("g1999reopen", "GUIDE", 1999);
+      await withRls(SYSTEM, (tx: any) => tx.subscription.create({ data: { userId: seeker.id, planId: gp.planId, status: "ACTIVE", source: "STRIPE", currentPeriodStart: new Date(), currentPeriodEnd: new Date(Date.now() + 1e9) } }));
+      // e.g. paused after the mentor lost Credentialed Guide status
+      const match = await M.prisma.match.create({ data: { seekerId: seeker.id, mentorId: mentor.id, status: "PAUSED", activatedAt: new Date() } });
+      const res = await call(updateMatchStatus, { params: { id: match.id }, body: { status: "ACTIVE" }, auth: { sub: seeker.id, role: "SEEKER", jti: "j" } });
+      expect(res.status).toBe(403);
+      expect(res.body.code).toBe("LEVEL_TOO_LOW");
+      expect((await M.prisma.match.findUnique({ where: { id: match.id } })).status).toBe("PAUSED");
+    });
+  });
+
   // ── Credential expiry ───────────────────────────────────────────────────────
 
   describe("credential expiry", () => {

@@ -217,10 +217,27 @@ export async function finalizeMonth(periodMonth: string, now = new Date()): Prom
           select: { periodMonth: true },
         });
         const activeSet = new Set(prior.map((e: any) => e.periodMonth));
-        const already = await tx.earningEvent.findUnique({ where: { idempotencyKey: `retention:${mentorId}:${p.menteeId}` } });
+        // "Already paid" = a retention bonus for this pair that was NOT reversed.
+        // A bonus clawed back by a refund can be earned again later; the key
+        // includes the month so a re-earned bonus gets its own row, while the
+        // same month still can't be paid twice.
+        // A PAID bonus that was refunded isn't REVERSED — it has a CLAWBACK row
+        // pointing at it instead — so exclude those too.
+        const priorBonuses = await tx.earningEvent.findMany({
+          where: { mentorId, menteeId: p.menteeId, type: "RETENTION_BONUS", status: { not: "REVERSED" } },
+          select: { id: true },
+        });
+        const clawedBack = priorBonuses.length
+          ? new Set(
+              (await tx.earningEvent.findMany({ where: { type: "CLAWBACK", reversesEventId: { in: priorBonuses.map((b: any) => b.id) } }, select: { reversesEventId: true } })).map(
+                (c: any) => c.reversesEventId
+              )
+            )
+          : new Set<string>();
+        const already = priorBonuses.some((b: any) => !clawedBack.has(b.id));
         const bonus = retentionBonusDue(months.map((mm) => activeSet.has(mm)), Boolean(already), config.payouts);
         if (bonus > 0) {
-          if (await upsertEvent(tx, { mentorId, type: "RETENTION_BONUS", amountCents: bonus, periodMonth, idempotencyKey: `retention:${mentorId}:${p.menteeId}`, basis: now, menteeId: p.menteeId, menteeAlias: p.menteeAlias, paymentId: p.paymentId, subscriptionId: p.subscriptionId, metadata: { paymentIds: p.paymentIds } })) created++;
+          if (await upsertEvent(tx, { mentorId, type: "RETENTION_BONUS", amountCents: bonus, periodMonth, idempotencyKey: `retention:${mentorId}:${p.menteeId}:${periodMonth}`, basis: now, menteeId: p.menteeId, menteeAlias: p.menteeAlias, paymentId: p.paymentId, subscriptionId: p.subscriptionId, metadata: { paymentIds: p.paymentIds } })) created++;
         }
       }
     });

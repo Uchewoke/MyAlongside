@@ -1032,6 +1032,49 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
     });
   });
 
+  describe("review3 #8: a refunded retention bonus can be earned again", () => {
+    it("whether it was reversed before payment or clawed back after", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const mentor = await user("MENTOR");
+      const p = await price("c599ret", "COMPANION", 599);
+      await withRls(SYSTEM, (tx: any) => tx.mentorCredentialProfile.create({ data: { userId: mentor.id, level: 2 } }));
+      const setupPair = async (priorBonus: "reversed" | "clawedBack") => {
+        const seeker = await user("SEEKER");
+        await withRls(SYSTEM, async (tx: any) => {
+          const sub = await tx.subscription.create({ data: { userId: seeker.id, planId: p.planId, status: "ACTIVE", source: "STRIPE", currentPeriodStart: new Date("2026-05-01T00:00:00Z"), currentPeriodEnd: new Date("2026-06-01T00:00:00Z") } });
+          await tx.subscriptionPayment.create({ data: { subscriptionId: sub.id, userId: seeker.id, stripeChargeId: id(`ch_ret_${seeker.id}`), amountCents: 599, periodStart: new Date("2026-05-01T00:00:00Z"), periodEnd: new Date("2026-06-01T00:00:00Z") } });
+          for (const m of ["2026-03", "2026-04"]) {
+            await tx.earningEvent.create({ data: { mentorId: mentor.id, menteeId: seeker.id, type: "COMPANION_ACTIVE", amountCents: 250, status: "AVAILABLE", periodMonth: m, idempotencyKey: `active:${mentor.id}:${seeker.id}:${m}`, availableAt: new Date() } });
+          }
+          // An earlier retention bonus for this pair that was refunded.
+          const old = await tx.earningEvent.create({
+            data: { mentorId: mentor.id, menteeId: seeker.id, type: "RETENTION_BONUS", amountCents: 500, status: priorBonus === "reversed" ? "REVERSED" : "PAID", periodMonth: "2026-02", idempotencyKey: `retention:${mentor.id}:${seeker.id}`, availableAt: new Date() },
+          });
+          if (priorBonus === "clawedBack") {
+            await tx.earningEvent.create({ data: { mentorId: mentor.id, type: "CLAWBACK", amountCents: -500, status: "AVAILABLE", periodMonth: "2026-02", reversesEventId: old.id, idempotencyKey: id(`claw_${old.id}`), availableAt: new Date() } });
+          }
+        });
+        const match = await M.prisma.match.create({ data: { seekerId: seeker.id, mentorId: mentor.id, status: "ACTIVE", activatedAt: new Date("2026-03-01T00:00:00Z"), createdAt: new Date("2026-03-01T00:00:00Z"), conversation: { create: {} } }, include: { conversation: true } });
+        for (const day of [2, 9, 16]) {
+          await M.prisma.message.create({ data: { conversationId: match.conversation.id, senderId: seeker.id, content: "hi", createdAt: new Date(Date.UTC(2026, 4, day, 9)) } });
+          await M.prisma.message.create({ data: { conversationId: match.conversation.id, senderId: mentor.id, content: "here", createdAt: new Date(Date.UTC(2026, 4, day, 10)) } });
+        }
+        return seeker;
+      };
+      const a = await setupPair("reversed");
+      const b = await setupPair("clawedBack");
+
+      await M.earnings.finalizeMonth("2026-05", new Date("2026-06-03T00:00:00Z"));
+      for (const s of [a, b]) {
+        const fresh = await withRls(SYSTEM, (tx: any) => tx.earningEvent.findFirst({ where: { mentorId: mentor.id, menteeId: s.id, type: "RETENTION_BONUS", periodMonth: "2026-05" } }));
+        expect(fresh).toMatchObject({ amountCents: 500, idempotencyKey: `retention:${mentor.id}:${s.id}:2026-05` });
+      }
+      // Idempotent: closing the month again doesn't pay a second bonus.
+      await M.earnings.finalizeMonth("2026-05", new Date("2026-06-04T00:00:00Z"));
+      expect(await withRls(SYSTEM, (tx: any) => tx.earningEvent.count({ where: { mentorId: mentor.id, type: "RETENTION_BONUS", periodMonth: "2026-05" } }))).toBe(2);
+    });
+  });
+
   // ── Credential expiry ───────────────────────────────────────────────────────
 
   describe("credential expiry", () => {

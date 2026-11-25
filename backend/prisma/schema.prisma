@@ -1168,6 +1168,10 @@ model Payout {
   donatedCents     Int            @default(0)
   stripeTransferId String?        @unique
   status           PayoutStatus   @default(PENDING)
+  /// Set (with the frozen amount) BEFORE calling Stripe. A payout with this set
+  /// may already have been transferred: retries reuse the amount and key, and
+  /// refunds against its earnings become clawbacks instead of reversals.
+  transferStartedAt DateTime?
   failureReason    String?
   earningEvents    EarningEvent[]
   createdAt        DateTime       @default(now())

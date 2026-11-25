@@ -27,7 +27,16 @@ export async function clawbackForPayment(tx: Tx, paymentId: string, reason: stri
   let clawedBackCents = 0;
 
   for (const ev of events) {
-    if (ev.status === "PAID") {
+    // An AVAILABLE earning already frozen into a payout whose transfer has
+    // started (or finished) counts as paid: the money may already have left.
+    // Take the same row lock executePayout uses so the two never interleave.
+    let alreadySent = ev.status === "PAID";
+    if (!alreadySent && ev.payoutId) {
+      await tx.$queryRaw`SELECT id FROM "Payout" WHERE id = ${ev.payoutId} FOR UPDATE`;
+      const payout = await tx.payout.findUnique({ where: { id: ev.payoutId }, select: { status: true, transferStartedAt: true } });
+      alreadySent = Boolean(payout && (payout.status === "PAID" || (payout.status === "PENDING" && payout.transferStartedAt)));
+    }
+    if (alreadySent) {
       const created = await tx.earningEvent.upsert({
         where: { idempotencyKey: `clawback:${ev.id}` },
         update: {},
@@ -81,7 +90,7 @@ export async function clawbackForPayment(tx: Tx, paymentId: string, reason: stri
     }
 
     await writeAuditLogTx(tx, {
-      action: ev.status === "PAID" ? "EARNING_CLAWBACK_CREATED" : "EARNING_REVERSED",
+      action: alreadySent ? "EARNING_CLAWBACK_CREATED" : "EARNING_REVERSED",
       resource: "EarningEvent",
       resourceId: ev.id,
       metadata: { paymentId, reason, amountCents: ev.amountCents, mentorId: ev.mentorId },

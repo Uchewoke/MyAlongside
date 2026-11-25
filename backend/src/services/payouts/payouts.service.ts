@@ -224,75 +224,138 @@ export async function executeBatch(adminId: string | null, batchId: string) {
 
   let paid = 0;
   let failed = 0;
+  let unresolved = 0;
   for (const payout of batch.payouts) {
     if (payout.status !== "PENDING") continue;
-    const prep = await withRls(SYSTEM, async (tx) => {
-      const events = await tx.earningEvent.findMany({ where: { payoutId: payout.id, status: "AVAILABLE" } });
-      const gross = events.reduce((s: number, e: any) => s + e.amountCents, 0);
-      const acct = await tx.mentorPayoutAccount.findUnique({ where: { userId: payout.mentorId } });
-      const profile = await tx.mentorCredentialProfile.findUnique({ where: { userId: payout.mentorId } });
-      return { events, gross, acct, paused: Boolean(profile?.payoutsPaused) };
-    });
-    const plan = planPayout(
-      { mentorId: payout.mentorId, availableCents: prep.gross, payoutEligible: Boolean(prep.acct?.payoutEligible), payoutsPaused: prep.paused, donateToPool: Boolean(prep.acct?.donateToPool), donatePercent: prep.acct?.donatePercent ?? 100 },
-      config.payouts.minPayoutCents
-    );
-
-    if (plan.status === "SKIP") {
-      await withRls(SYSTEM, async (tx) => {
-        await tx.earningEvent.updateMany({ where: { payoutId: payout.id, status: "AVAILABLE" }, data: { payoutId: null } });
-        await tx.payout.update({ where: { id: payout.id }, data: { status: "SKIPPED", failureReason: plan.reason, amountCents: 0, donatedCents: 0 } });
-        await writeAuditLogTx(tx, { action: "PAYOUT_SKIPPED", resource: "Payout", resourceId: payout.id, metadata: { reason: plan.reason } });
-      });
-      continue;
-    }
-
-    let transferId: string | null = null;
-    try {
-      if (plan.transferCents > 0) {
-        const transfer = await getStripe().transfers.create(
-          {
-            amount: plan.transferCents,
-            currency: config.pricing.currency,
-            destination: prep.acct!.stripeAccountId,
-            transfer_group: `batch_${batch.id}`,
-            metadata: { payoutId: payout.id, batchId: batch.id, mentorId: payout.mentorId },
-          },
-          { idempotencyKey: `payout-${payout.id}-${plan.transferCents}` }
-        );
-        transferId = transfer.id;
-      }
-    } catch (err) {
-      failed++;
-      await withRls(SYSTEM, async (tx) => {
-        await tx.earningEvent.updateMany({ where: { payoutId: payout.id, status: "AVAILABLE" }, data: { payoutId: null } });
-        await tx.payout.update({ where: { id: payout.id }, data: { status: "FAILED", failureReason: (err as Error).message.slice(0, 500) } });
-        await writeAuditLogTx(tx, { action: "PAYOUT_FAILED", resource: "Payout", resourceId: payout.id, metadata: { error: (err as Error).message.slice(0, 300) } });
-      });
-      continue;
-    }
-
-    await withRls(SYSTEM, async (tx) => {
-      await tx.earningEvent.updateMany({ where: { id: { in: prep.events.map((e: any) => e.id) } }, data: { status: "PAID" } });
-      await tx.payout.update({ where: { id: payout.id }, data: { status: "PAID", stripeTransferId: transferId, amountCents: plan.transferCents, donatedCents: plan.donatedCents } });
-      if (plan.donatedCents > 0) {
-        await tx.scholarshipPoolEntry.upsert({
-          where: { idempotencyKey: `mentor-donation:${payout.id}` },
-          update: {},
-          create: { type: "MENTOR_DONATION", amountCents: plan.donatedCents, sourceUserId: payout.mentorId, idempotencyKey: `mentor-donation:${payout.id}`, note: "Mentor donated earnings" },
-        });
-      }
-      await writeAuditLogTx(tx, { action: "PAYOUT_PAID", resource: "Payout", resourceId: payout.id, metadata: { transferId, transferCents: plan.transferCents, donatedCents: plan.donatedCents } });
-    });
-    paid++;
+    const outcome = await executePayout(batch.id, payout.id, config);
+    if (outcome === "paid") paid++;
+    else if (outcome === "failed") failed++;
+    else if (outcome === "unresolved") unresolved++;
   }
 
   await withRls(SYSTEM, async (tx) => {
-    const status = failed > 0 && paid === 0 ? "FAILED" : "COMPLETED";
-    await tx.payoutBatch.update({ where: { id: batch.id }, data: { status, executedAt: new Date() } });
-    await writeAuditLogTx(tx, { userId: adminId ?? undefined, action: `PAYOUT_BATCH_${status}`, resource: "PayoutBatch", resourceId: batch.id, metadata: { paid, failed } });
+    // A payout whose transfer outcome is unknown keeps the batch EXECUTING so
+    // it can be re-run safely (same amount, same idempotency key).
+    const status = unresolved > 0 ? "EXECUTING" : failed > 0 && paid === 0 ? "FAILED" : "COMPLETED";
+    await tx.payoutBatch.update({ where: { id: batch.id }, data: { status, ...(status === "EXECUTING" ? {} : { executedAt: new Date() }) } });
+    await writeAuditLogTx(tx, { userId: adminId ?? undefined, action: `PAYOUT_BATCH_${status}`, resource: "PayoutBatch", resourceId: batch.id, metadata: { paid, failed, unresolved } });
   });
-  return { paid, failed };
+  return { paid, failed, unresolved };
+}
+
+/** Stripe errors that prove no transfer was made. Anything else (network, 5xx) is ambiguous. */
+const DEFINITIVE_STRIPE_ERRORS = new Set(["StripeInvalidRequestError", "StripePermissionError", "StripeAuthenticationError", "StripeCardError"]);
+
+/** Row lock on the payout. Refunds (clawback.ts) take the same lock, so the two serialize. */
+export async function lockPayout(tx: Tx, payoutId: string) {
+  await tx.$queryRaw`SELECT id FROM "Payout" WHERE id = ${payoutId} FOR UPDATE`;
+  return tx.payout.findUniqueOrThrow({ where: { id: payoutId } });
+}
+
+/**
+ * One payout, crash-safe:
+ *  A. (locked) freeze the amount from still-AVAILABLE earnings and set
+ *     transferStartedAt BEFORE talking to Stripe;
+ *  B. transfer with idempotency key = payout id; on a re-run, look up any
+ *     transfer already made for this payout first (keys expire after 24h);
+ *  C. (locked) mark this payout's still-AVAILABLE earnings PAID.
+ * A refund that arrives after A becomes a CLAWBACK (see clawback.ts), so money
+ * already sent is netted against the next payout instead of being lost.
+ */
+async function executePayout(
+  batchId: string,
+  payoutId: string,
+  config: Awaited<ReturnType<typeof getMonetizationConfig>>
+): Promise<"paid" | "failed" | "skipped" | "unresolved" | "noop"> {
+  const prep = await withRls(SYSTEM, async (tx) => {
+    const current = await lockPayout(tx, payoutId);
+    if (current.status !== "PENDING") return { kind: "noop" as const };
+    const acct = await tx.mentorPayoutAccount.findUnique({ where: { userId: current.mentorId } });
+    if (current.transferStartedAt) {
+      // Resuming: the amount was frozen before the earlier attempt.
+      return { kind: "go" as const, mentorId: current.mentorId, acct, transferCents: current.amountCents, donatedCents: current.donatedCents };
+    }
+    const events = await tx.earningEvent.findMany({ where: { payoutId, status: "AVAILABLE" } });
+    const gross = events.reduce((sum: number, e: any) => sum + e.amountCents, 0);
+    const profile = await tx.mentorCredentialProfile.findUnique({ where: { userId: current.mentorId } });
+    const plan = planPayout(
+      {
+        mentorId: current.mentorId,
+        availableCents: gross,
+        payoutEligible: Boolean(acct?.payoutEligible),
+        payoutsPaused: Boolean(profile?.payoutsPaused),
+        donateToPool: Boolean(acct?.donateToPool),
+        donatePercent: acct?.donatePercent ?? 100,
+      },
+      config.payouts.minPayoutCents
+    );
+    if (plan.status === "SKIP") {
+      await tx.earningEvent.updateMany({ where: { payoutId, status: "AVAILABLE" }, data: { payoutId: null } });
+      await tx.payout.update({ where: { id: payoutId }, data: { status: "SKIPPED", failureReason: plan.reason, amountCents: 0, donatedCents: 0 } });
+      await writeAuditLogTx(tx, { action: "PAYOUT_SKIPPED", resource: "Payout", resourceId: payoutId, metadata: { reason: plan.reason } });
+      return { kind: "skip" as const };
+    }
+    await tx.payout.update({ where: { id: payoutId }, data: { amountCents: plan.transferCents, donatedCents: plan.donatedCents, transferStartedAt: new Date() } });
+    await writeAuditLogTx(tx, { action: "PAYOUT_TRANSFER_STARTED", resource: "Payout", resourceId: payoutId, metadata: { transferCents: plan.transferCents, donatedCents: plan.donatedCents } });
+    return { kind: "go" as const, mentorId: current.mentorId, acct, transferCents: plan.transferCents, donatedCents: plan.donatedCents };
+  });
+  if (prep.kind === "noop") return "noop";
+  if (prep.kind === "skip") return "skipped";
+
+  let transferId: string | null = null;
+  if (prep.transferCents > 0) {
+    const stripe = getStripe();
+    const group = `payout_${payoutId}`;
+    try {
+      const existing = await stripe.transfers.list({ transfer_group: group, limit: 1 });
+      const transfer =
+        existing.data[0] ??
+        (await stripe.transfers.create(
+          {
+            amount: prep.transferCents,
+            currency: config.pricing.currency,
+            destination: prep.acct!.stripeAccountId,
+            transfer_group: group,
+            metadata: { payoutId, batchId, mentorId: prep.mentorId },
+          },
+          { idempotencyKey: `payout-${payoutId}` }
+        ));
+      transferId = transfer.id;
+    } catch (err) {
+      const type = (err as { type?: string }).type ?? "";
+      const message = (err as Error).message.slice(0, 500);
+      if (!DEFINITIVE_STRIPE_ERRORS.has(type)) {
+        // Unknown outcome: stay PENDING with transferStartedAt so a re-run reuses the same amount and key.
+        await withRls(SYSTEM, (tx) =>
+          writeAuditLogTx(tx, { action: "PAYOUT_TRANSFER_UNRESOLVED", resource: "Payout", resourceId: payoutId, metadata: { error: message.slice(0, 300) } })
+        );
+        return "unresolved";
+      }
+      await withRls(SYSTEM, async (tx) => {
+        await lockPayout(tx, payoutId);
+        await tx.earningEvent.updateMany({ where: { payoutId, status: "AVAILABLE" }, data: { payoutId: null } });
+        await tx.payout.update({ where: { id: payoutId }, data: { status: "FAILED", failureReason: message } });
+        await writeAuditLogTx(tx, { action: "PAYOUT_FAILED", resource: "Payout", resourceId: payoutId, metadata: { error: message.slice(0, 300) } });
+      });
+      return "failed";
+    }
+  }
+
+  await withRls(SYSTEM, async (tx) => {
+    await lockPayout(tx, payoutId);
+    // Only earnings still AVAILABLE on this payout: never resurrect a REVERSED one.
+    await tx.earningEvent.updateMany({ where: { payoutId, status: "AVAILABLE" }, data: { status: "PAID" } });
+    await tx.payout.update({ where: { id: payoutId }, data: { status: "PAID", stripeTransferId: transferId } });
+    if (prep.donatedCents > 0) {
+      await tx.scholarshipPoolEntry.upsert({
+        where: { idempotencyKey: `mentor-donation:${payoutId}` },
+        update: {},
+        create: { type: "MENTOR_DONATION", amountCents: prep.donatedCents, sourceUserId: prep.mentorId, idempotencyKey: `mentor-donation:${payoutId}`, note: "Mentor donated earnings" },
+      });
+    }
+    await writeAuditLogTx(tx, { action: "PAYOUT_PAID", resource: "Payout", resourceId: payoutId, metadata: { transferId, transferCents: prep.transferCents, donatedCents: prep.donatedCents } });
+  });
+  return "paid";
 }
 
 export async function listBatches(adminId: string) {

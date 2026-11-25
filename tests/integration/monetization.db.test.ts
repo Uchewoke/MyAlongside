@@ -31,7 +31,10 @@ const id = (p: string) => `${p}_${run}`;
 const stripe = {
   subscriptions: { retrieve: vi.fn() },
   charges: { retrieve: vi.fn() },
-  transfers: { create: vi.fn(async (args: any) => ({ id: `tr_${run}_${args.metadata.payoutId}` })) },
+  transfers: {
+    create: vi.fn(async (args: any) => ({ id: `tr_${run}_${args.metadata.payoutId}` })),
+    list: vi.fn(async () => ({ data: [] as any[] })),
+  },
 };
 
 let M: any; // lazily-imported modules
@@ -470,6 +473,87 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
       // Daily cap.
       await report(mentee.id, match.id);
       await expect(report(mentee.id, match.id)).rejects.toMatchObject({ status: 429 });
+    });
+  });
+
+  describe("review #3/#4: payouts survive concurrent refunds and crashed re-runs", () => {
+    /** One mentor with a $40 AVAILABLE earning funded by a payment, in an APPROVED batch. */
+    async function setupBatch(tag: string) {
+      const { withRls, SYSTEM } = M.rls;
+      await withRls(SYSTEM, (tx: any) => tx.payoutBatch.updateMany({ where: { status: { in: ["DRAFT", "APPROVED", "EXECUTING"] } }, data: { status: "FAILED" } }));
+      const mentor = await user("MENTOR");
+      const seeker = await user("SEEKER");
+      const p = await price(`c599${tag}`, "COMPANION", 599);
+      const ids = await withRls(SYSTEM, async (tx: any) => {
+        const sub = await tx.subscription.create({ data: { userId: seeker.id, planId: p.planId, status: "ACTIVE", source: "STRIPE", currentPeriodStart: new Date(), currentPeriodEnd: new Date(Date.now() + 1e9) } });
+        const pay = await tx.subscriptionPayment.create({ data: { subscriptionId: sub.id, userId: seeker.id, stripeChargeId: id(`ch_${tag}`), amountCents: 599, periodStart: new Date(), periodEnd: new Date(Date.now() + 1e9) } });
+        await tx.mentorCredentialProfile.create({ data: { userId: mentor.id, level: 2 } });
+        await tx.mentorPayoutAccount.create({ data: { userId: mentor.id, stripeAccountId: id(`acct_${tag}`), payoutsEnabled: true, detailsSubmitted: true, taxInfoComplete: true, payoutEligible: true } });
+        const funded = await tx.earningEvent.create({ data: { mentorId: mentor.id, type: "GUIDE_SESSION", amountCents: 3000, status: "AVAILABLE", periodMonth: "2026-08", idempotencyKey: id(`f_${tag}`), availableAt: new Date(), paymentId: pay.id } });
+        await tx.earningEvent.create({ data: { mentorId: mentor.id, type: "COMPANION_ACTIVE", amountCents: 1000, status: "AVAILABLE", periodMonth: "2026-08", idempotencyKey: id(`o_${tag}`), availableAt: new Date() } });
+        return { fundedId: funded.id };
+      });
+      const { batch } = await M.payouts.createBatch("2026-08", "adminA");
+      await M.payouts.approveBatch("adminB", batch.id);
+      const refund = () =>
+        M.webhooks.processStripeEvent({ id: id(`evt_refund_${tag}`), type: "charge.refunded", data: { object: { id: id(`ch_${tag}`), refunded: true, amount_refunded: 599, payment_intent: null, invoice: null } } });
+      return { mentor, batch, refund, ...ids };
+    }
+
+    it("a refund landing mid-transfer becomes a clawback instead of being lost", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const { mentor, batch, refund, fundedId } = await setupBatch("mid");
+      stripe.transfers.list.mockResolvedValue({ data: [] });
+      stripe.transfers.create.mockImplementationOnce(async (args: any) => {
+        await refund(); // the webhook arrives while Stripe is processing the transfer
+        return { id: id("tr_mid"), ...args };
+      });
+
+      const result = await M.payouts.executeBatch("adminB", batch.id);
+      expect(result).toMatchObject({ paid: 1, failed: 0, unresolved: 0 });
+      const events = await withRls(SYSTEM, (tx: any) => tx.earningEvent.findMany({ where: { mentorId: mentor.id } }));
+      // The $30 that was in the transfer stays PAID (the money left)…
+      expect(events.find((e: any) => e.id === fundedId).status).toBe("PAID");
+      // …and is netted off the next payout.
+      const claw = events.filter((e: any) => e.type === "CLAWBACK");
+      expect(claw).toHaveLength(1);
+      expect(claw[0]).toMatchObject({ amountCents: -3000, status: "AVAILABLE", reversesEventId: fundedId });
+    });
+
+    it("re-running after a crash never pays twice: same frozen amount, same key, existing transfer reused", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const { mentor, batch, refund } = await setupBatch("crash");
+      stripe.transfers.create.mockClear();
+      stripe.transfers.list.mockResolvedValue({ data: [] });
+      // Run 1: the response is lost (network error) — outcome unknown.
+      stripe.transfers.create.mockRejectedValueOnce(Object.assign(new Error("socket hang up"), { type: "StripeConnectionError" }));
+      expect(await M.payouts.executeBatch("adminB", batch.id)).toMatchObject({ unresolved: 1, paid: 0 });
+      const payout = await withRls(SYSTEM, (tx: any) => tx.payout.findFirst({ where: { batchId: batch.id, mentorId: mentor.id } }));
+      expect(payout).toMatchObject({ status: "PENDING", amountCents: 4000 });
+      expect(payout.transferStartedAt).not.toBeNull();
+      expect((await withRls(SYSTEM, (tx: any) => tx.payoutBatch.findUnique({ where: { id: batch.id } }))).status).toBe("EXECUTING");
+
+      // A refund arrives between the runs — the scenario that used to change the key.
+      await refund();
+
+      // Run 2: same amount and the same key, even though AVAILABLE changed.
+      expect(await M.payouts.executeBatch("adminB", batch.id)).toMatchObject({ paid: 1 });
+      const [first, second] = stripe.transfers.create.mock.calls;
+      expect(second[0].amount).toBe(first[0].amount);
+      expect(second[1].idempotencyKey).toBe(first[1].idempotencyKey);
+      expect(second[1].idempotencyKey).toBe(`payout-${payout.id}`);
+      expect(await withRls(SYSTEM, (tx: any) => tx.earningEvent.count({ where: { mentorId: mentor.id, type: "CLAWBACK" } }))).toBe(1);
+    });
+
+    it("a re-run finds the transfer Stripe already made and doesn't create another", async () => {
+      const { batch } = await setupBatch("found");
+      stripe.transfers.create.mockClear();
+      stripe.transfers.create.mockRejectedValueOnce(Object.assign(new Error("timeout"), { type: "StripeAPIError" }));
+      await M.payouts.executeBatch("adminB", batch.id);
+      stripe.transfers.list.mockResolvedValueOnce({ data: [{ id: id("tr_already") }] });
+      expect(await M.payouts.executeBatch("adminB", batch.id)).toMatchObject({ paid: 1 });
+      expect(stripe.transfers.create).toHaveBeenCalledTimes(1);
+      stripe.transfers.list.mockResolvedValue({ data: [] });
     });
   });
 

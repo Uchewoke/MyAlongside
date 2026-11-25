@@ -155,3 +155,16 @@ describe("credential expiry reminders", () => {
     expect(dueReminderThreshold(new Date(now.getTime() - 1000), [60, 30, 7], [], now)).toBeNull();
   });
 });
+
+describe("recertification renewal date (review 2 #10)", () => {
+  it("a late recertifier gets a full cycle from today, not from the old due date", async () => {
+    const { nextRecertDue } = await import("../../backend/src/services/credentialing/jobs");
+    // The review's scenario: due 2025-01-01, recertified in 2026-03.
+    const late = nextRecertDue(new Date("2025-01-01T00:00:00Z"), new Date("2026-03-10T00:00:00Z"), 12);
+    expect(late.toISOString()).toBe("2027-03-10T00:00:00.000Z");
+  });
+  it("an early renewal keeps the original anniversary", async () => {
+    const { nextRecertDue } = await import("../../backend/src/services/credentialing/jobs");
+    expect(nextRecertDue(new Date("2026-12-01T00:00:00Z"), new Date("2026-11-20T00:00:00Z"), 12).toISOString()).toBe("2027-12-01T00:00:00.000Z");
+  });
+});

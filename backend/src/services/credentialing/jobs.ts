@@ -72,6 +72,17 @@ export async function credentialExpiryJob(now = new Date()) {
  * resolving an incident can't lift it and recertifying always does).
  * A completion/check newer than 12 months satisfies it.
  */
+/**
+ * Next due date after a renewal: counted from the later of today and the old
+ * due date. Counting from the old date alone would leave a late recertifier
+ * already overdue (or nearly) for the next cycle.
+ */
+export function nextRecertDue(previousDue: Date, now: Date, months: number): Date {
+  const next = new Date(Math.max(previousDue.getTime(), now.getTime()));
+  next.setUTCMonth(next.getUTCMonth() + months);
+  return next;
+}
+
 export async function recertificationJob(now = new Date()) {
   const config = await getMonetizationConfig();
   const windowStart = new Date(now.getTime() - config.credentialing.recertificationMonths * 30.44 * 86_400_000);
@@ -84,8 +95,7 @@ export async function recertificationJob(now = new Date()) {
       const fresh = await tx.trainingCompletion.count({ where: { userId: p.userId, passed: true, completedAt: { gte: windowStart }, moduleId: { in: core.map((c: any) => c.id) } } });
       const bg = await tx.backgroundCheck.count({ where: { userId: p.userId, status: "CLEAR", updatedAt: { gte: windowStart } } });
       if (fresh >= core.length && bg > 0) {
-        const next = new Date(p.recertDueAt!.getTime());
-        next.setUTCMonth(next.getUTCMonth() + config.credentialing.recertificationMonths);
+        const next = nextRecertDue(p.recertDueAt!, now, config.credentialing.recertificationMonths);
         await tx.mentorCredentialProfile.update({ where: { id: p.id }, data: { recertDueAt: next, recertPaused: false } });
         await writeAuditLogTx(tx, { action: "CREDENTIAL_RECERTIFIED", resource: "MentorCredentialProfile", resourceId: p.userId });
         renewed++;

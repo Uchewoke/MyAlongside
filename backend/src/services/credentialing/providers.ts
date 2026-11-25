@@ -83,8 +83,11 @@ class MockBackgroundCheckProvider implements BackgroundCheckProvider {
     return { candidateId: `mock_cand_${id}`, reportId: `mock_rpt_${id}` };
   }
   parseWebhook(rawBody: Buffer, headers: Record<string, string | string[] | undefined>): BackgroundWebhookEvent | null {
-    const secret = process.env.MOCK_BACKGROUND_WEBHOOK_SECRET ?? "dev-mock-secret";
-    if (headers["x-mock-signature"] !== secret) return null;
+    // No built-in default: a public fallback string would let anyone who has
+    // read this file mark checks CLEAR wherever mocks are enabled (e.g. staging).
+    const secret = process.env.MOCK_BACKGROUND_WEBHOOK_SECRET;
+    const sig = headers["x-mock-signature"];
+    if (!secret || secret.length < 16 || typeof sig !== "string" || !timingSafeEqualStr(sig, secret)) return null;
     const body = JSON.parse(rawBody.toString("utf8"));
     return { eventId: body.id, reportId: body.reportId, result: body.result };
   }

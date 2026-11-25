@@ -38,7 +38,14 @@ export function SponsorsGifts() {
                 date(r.createdAt),
                 <span key="r" className="whitespace-pre-wrap">{r.reason}</span>,
                 <div key="a" className="flex gap-2">
-                  <Button disabled={busy} onClick={() => void run(async () => { const res = await mApi<{ status: string; reason?: string }>(`scholarships/${r.id}/approve`, { method: "POST" }); if (res.status !== "APPROVED") throw new Error(res.reason ?? "Not approved."); }, "Approved — a month was granted.")}>Approve</Button>
+                  <Button disabled={busy} onClick={() =>
+                    void run(
+                      () => mApi<{ status: string; reason?: string }>(`scholarships/${r.id}/approve`, { method: "POST" }),
+                      // A request closed because the person is already covered is a
+                      // normal outcome: say why, and reload so it leaves the queue.
+                      (res) => (res.status === "APPROVED" ? "Approved — a month was granted." : res.reason ?? "Request closed.")
+                    )
+                  }>Approve</Button>
                   <Button tone="light" disabled={busy} onClick={() => void run(() => mApi(`scholarships/${r.id}/deny`, { method: "POST" }), "Denied.")}>Deny</Button>
                 </div>,
               ])}

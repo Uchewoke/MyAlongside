@@ -52,12 +52,13 @@ export function useApi<T = any>(path: string) {
 export function useAction(reload: () => Promise<void> | void) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
-  const run = async (fn: () => Promise<unknown>, okText = "Saved.") => {
+  /** okText may be derived from the result (e.g. "approved" vs "closed: already covered"). */
+  const run = async <T,>(fn: () => Promise<T>, okText: string | ((result: T) => string) = "Saved.") => {
     setBusy(true);
     setMessage(null);
     try {
-      await fn();
-      setMessage({ kind: "ok", text: okText });
+      const result = await fn();
+      setMessage({ kind: "ok", text: typeof okText === "function" ? okText(result) : okText });
       await reload();
     } catch (e) {
       setMessage({ kind: "error", text: e instanceof Error ? e.message : "Something went wrong." });

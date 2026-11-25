@@ -40,6 +40,24 @@ export function deepMerge<T>(base: T, override: unknown): T {
   return out as T;
 }
 
+/**
+ * Read settings through the caller's transaction under a SAVEPOINT. In
+ * Postgres any failed statement aborts the whole transaction; rolling back to
+ * the savepoint keeps the caller's transaction usable even when this read
+ * fails (and is then handled below).
+ */
+async function readInsideTransaction(tx: Tx) {
+  await tx.$executeRaw`SAVEPOINT platform_settings_read`;
+  try {
+    const rows = await tx.platformSetting.findMany();
+    await tx.$executeRaw`RELEASE SAVEPOINT platform_settings_read`;
+    return rows;
+  } catch (err) {
+    await tx.$executeRaw`ROLLBACK TO SAVEPOINT platform_settings_read`;
+    throw err;
+  }
+}
+
 async function loadSettings(): Promise<Map<string, unknown>> {
   if (cache && Date.now() - cache.at < TTL_MS) return cache.settings;
   const tx = currentRlsTx();
@@ -47,7 +65,7 @@ async function loadSettings(): Promise<Map<string, unknown>> {
     // Inside a transaction: read through it (PlatformSetting is readable in any
     // RLS context) instead of opening a second transaction on another pool
     // connection. Not cached, because that transaction might still roll back.
-    const rows = tx ? await tx.platformSetting.findMany() : await withRls(SYSTEM, (t) => t.platformSetting.findMany());
+    const rows = tx ? await readInsideTransaction(tx) : await withRls(SYSTEM, (t) => t.platformSetting.findMany());
     const settings = new Map(rows.map((r: { key: string; value: unknown }) => [r.key, r.value]));
     if (!tx) cache = { at: Date.now(), settings };
     return settings;

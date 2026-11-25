@@ -50,6 +50,24 @@ describe.skipIf(!URL_)("settings inside transactions (1-connection pool)", () =>
     expect(await M.rls.withRls({ role: "SEEKER", userId: "u" }, () => M.settings.isFeatureEnabled("pricing_v2"))).toBe(true);
   }, 30_000);
 
+  it("a failed settings read doesn't poison the caller's transaction (review 3 #4)", async () => {
+    M.settings.invalidateSettingsCache();
+    // Make the read fail for real inside the transaction (missing table → P2021),
+    // then prove the SAME transaction still works afterwards. The final throw
+    // rolls everything back, including the rename.
+    await expect(
+      M.rls.withRls(M.rls.SYSTEM, async (tx: any) => {
+        await tx.$executeRawUnsafe(`ALTER TABLE "PlatformSetting" RENAME TO "PlatformSetting_hidden"`);
+        const cfg = await M.settings.getMonetizationConfig(); // read fails; handled
+        expect(cfg.payouts.targetPayoutPercentOfNetRevenue).toBe(50); // table "missing" → defaults (the only allowed fallback)
+        expect(await tx.plan.count()).toBeGreaterThanOrEqual(0); // would be 25P02 "transaction is aborted" without the savepoint
+        throw new Error("undo");
+      })
+    ).rejects.toThrow("undo");
+    // The rename was rolled back; real settings are back.
+    expect((await M.settings.getMonetizationConfig()).payouts.targetPayoutPercentOfNetRevenue).toBe(42);
+  }, 30_000);
+
   it("never caches values read inside a transaction (it might roll back)", async () => {
     M.settings.invalidateSettingsCache();
     await expect(

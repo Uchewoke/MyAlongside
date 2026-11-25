@@ -32,7 +32,7 @@ Everything sits behind three flags, all **off** by default: `pricing_v2`, `crede
 | `CREDENTIAL_STORAGE_DIR` | Private document directory. Must sit outside the web root on an encrypted, backed-up disk, and appear in the systemd `ReadWritePaths`. |
 | `IDENTITY_PROVIDER` | `stripe` in production (`mock` is refused in production). |
 | `BACKGROUND_CHECK_PROVIDER`, `CHECKR_API_KEY`, `CHECKR_PACKAGE` | `checkr` in production. Point the Checkr webhook at `/api/credentialing/webhooks/background`. |
-| `VIDEO_PROVIDER` | `daily` (recommended) or `jaas` (8x8 Jitsi as a Service). `mock` (public meet.jit.si) is dev-only and refused in production. |
+| `VIDEO_PROVIDER` | **`jaas`** (Jitsi Meet hosted by 8x8; the provider named in the privacy policy). `daily` is also supported, but switching means updating the privacy policy. `mock` (public meet.jit.si) is dev-only and refused in production. |
 | `DAILY_API_KEY`, `DAILY_DOMAIN` | For `daily`. Rooms are private, max 2 people, expire after the session; each person gets their own token. |
 | `JAAS_APP_ID`, `JAAS_KEY_ID`, `JAAS_PRIVATE_KEY` | For `jaas`. Upload the matching public key in the JaaS console. |
 | `NEXT_PUBLIC_VIDEO_ORIGINS` (web build) | The provider origin the browser may frame and give camera/mic, e.g. `https://myalongside.daily.co` or `https://8x8.vc`. Defaults to public Jitsi (dev only). |
@@ -70,7 +70,8 @@ Everything sits behind three flags, all **off** by default: `pricing_v2`, `crede
   Then create a **Connect** webhook endpoint for `account.updated` → `/api/stripe/connect-webhook`.
 - [ ] Enable Stripe Connect (Express), Stripe Identity, and the Customer Portal settings for pause and plan switching.
 - [ ] Video (**needed before this deploy, not just before the flags**: chat video calls also use the provider now, and production refuses the public dev fallback): create the Daily (or JaaS) account, set `NEXT_PUBLIC_VIDEO_ORIGINS` for the web build, set `VIDEO_PROVIDER` and its keys, and confirm in the provider dashboard that recording is disabled on your plan. If you need a BAA, check the provider offers one on your plan.
-- [ ] Update the privacy policy: it currently names Jitsi Meet as peer-to-peer video. All video calls (chat and Guide sessions) now use the provider you choose, in private rooms.
+- [x] Privacy policy updated (24 Nov 2026) to name Jitsi Meet hosted by 8x8.
+- [ ] Have counsel confirm the privacy policy wording, and send the 14-day change notice (email + in-app banner) that the policy promises in section 10, before this ships.
 - [ ] Install the systemd timers (see the header of `myalongside-job@.service`).
 
 ### Turn on, in this order

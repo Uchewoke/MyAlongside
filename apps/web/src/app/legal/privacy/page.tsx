@@ -6,7 +6,7 @@ export default function PrivacyPolicyPage() {
   return (
     <>
       <h1>Privacy Policy</h1>
-      <p className="lead">Last updated: 26 June 2026</p>
+      <p className="lead">Last updated: 24 November 2026</p>
       <p>
         MyAlongside (&ldquo;we&rdquo;, &ldquo;our&rdquo;, or &ldquo;us&rdquo;) is committed to protecting your privacy.
         This policy explains what personal data we collect, why we collect it, and your rights over it.
@@ -32,6 +32,7 @@ export default function PrivacyPolicyPage() {
       <ul>
         <li>Messages exchanged between seekers and mentors (end-to-end within our platform)</li>
         <li>Community posts, likes, and comments you make</li>
+        <li>When you join a video or voice call (the time, not what is said — calls are not recorded)</li>
         <li>Session tokens and device information for security purposes</li>
         <li>Log data such as IP addresses and browser type (retained for 30 days)</li>
       </ul>
@@ -82,7 +83,13 @@ export default function PrivacyPolicyPage() {
       <ul>
         <li><strong>Database hosting:</strong> your data is encrypted at rest and in transit.</li>
         <li><strong>Stripe:</strong> Payment processing — governed by Stripe&rsquo;s own privacy policy.</li>
-        <li><strong>Jitsi Meet:</strong> Video calling — calls happen peer-to-peer; we do not record them.</li>
+        <li>
+          <strong>Jitsi Meet, hosted by 8x8:</strong> Video and voice calls with your mentor, including live
+          Guide sessions. Calls run through 8x8&rsquo;s servers in private rooms that only you and your mentor
+          can join, using personal links that expire. We share only the display name shown on the call
+          (&ldquo;Mentee&rdquo; if you&rsquo;ve chosen to stay anonymous). Recording is turned off and we do not
+          record calls. Governed by 8x8&rsquo;s own privacy policy.
+        </li>
       </ul>
 
       <h2>8. Security</h2>

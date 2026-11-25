@@ -710,6 +710,46 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
     });
   });
 
+  describe("review #9: out-of-order Stripe events", () => {
+    it("stale subscription and payment-failed events can't roll a plan back", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const seeker = await user("SEEKER");
+      const p = await price("c599order", "COMPANION", 599);
+      const subId = id("sub_order");
+      const remote = (status: string) => ({
+        id: subId,
+        status,
+        pause_collection: null,
+        cancel_at_period_end: false,
+        ended_at: status === "canceled" ? Math.floor(Date.now() / 1000) : null,
+        current_period_start: Math.floor(Date.now() / 1000) - 86400,
+        current_period_end: Math.floor(Date.now() / 1000) + 29 * 86400,
+        metadata: { userId: seeker.id },
+        customer: id("cus_order"),
+        items: { data: [{ price: { id: p.stripePriceId } }] },
+      });
+      const stored = async () => (await withRls(SYSTEM, (tx: any) => tx.subscription.findUnique({ where: { stripeSubscriptionId: subId } }))).status;
+
+      // Current truth at Stripe: canceled (that event was already applied).
+      stripe.subscriptions.retrieve.mockResolvedValue(remote("canceled"));
+      await M.webhooks.processStripeEvent({ id: id("evt_cancel"), type: "customer.subscription.deleted", data: { object: remote("canceled") } });
+      expect(await stored()).toBe("CANCELED");
+      // An older 'updated: active' event is retried late.
+      await M.webhooks.processStripeEvent({ id: id("evt_stale"), type: "customer.subscription.updated", data: { object: remote("active") } });
+      expect(await stored()).toBe("CANCELED");
+
+      // A late payment_failed after the invoice was paid doesn't force PAST_DUE.
+      stripe.subscriptions.retrieve.mockResolvedValue(remote("active"));
+      await M.webhooks.processStripeEvent({ id: id("evt_reactivated"), type: "customer.subscription.updated", data: { object: remote("active") } });
+      await M.webhooks.processStripeEvent({ id: id("evt_late_fail"), type: "invoice.payment_failed", data: { object: { id: id("in_late"), subscription: subId } } });
+      expect(await stored()).toBe("ACTIVE");
+      // …and a real failure (Stripe now says past_due) still shows up.
+      stripe.subscriptions.retrieve.mockResolvedValue(remote("past_due"));
+      await M.webhooks.processStripeEvent({ id: id("evt_real_fail"), type: "invoice.payment_failed", data: { object: { id: id("in_real"), subscription: subId } } });
+      expect(await stored()).toBe("PAST_DUE");
+    });
+  });
+
   // ── Credential expiry ───────────────────────────────────────────────────────
 
   describe("credential expiry", () => {

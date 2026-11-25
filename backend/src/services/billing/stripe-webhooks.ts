@@ -308,7 +308,27 @@ async function prefetch(event: Stripe.Event): Promise<Prefetched> {
     const chargeId = idOf((event.data.object as Stripe.Dispute).charge as any);
     if (chargeId) return { charge: await stripe.charges.retrieve(chargeId) };
   }
+  // Stripe doesn't guarantee delivery order, and a failed event is retried
+  // later. Never trust the event's snapshot for subscription state: fetch the
+  // subscription as it is NOW, so a stale event can't roll a plan back.
+  if (event.type.startsWith("customer.subscription.")) {
+    return { subscription: await retrieveCurrent(stripe, (event.data.object as Stripe.Subscription).id, event.data.object as Stripe.Subscription) };
+  }
+  if (event.type === "invoice.payment_failed") {
+    const subId = idOf((event.data.object as Stripe.Invoice).subscription as any);
+    if (subId) return { subscription: await retrieveCurrent(stripe, subId, null) };
+  }
   return {};
+}
+
+/** Current subscription from Stripe; falls back to the event copy only if Stripe no longer has it. */
+async function retrieveCurrent(stripe: Stripe, id: string, fallback: Stripe.Subscription | null): Promise<Stripe.Subscription | undefined> {
+  try {
+    return await stripe.subscriptions.retrieve(id);
+  } catch (err) {
+    if ((err as { code?: string }).code === "resource_missing") return fallback ?? undefined;
+    throw err; // transient: fail the webhook so Stripe retries
+  }
 }
 
 export async function processStripeEvent(event: Stripe.Event, provider = "stripe"): Promise<WebhookOutcome> {
@@ -329,7 +349,8 @@ export async function processStripeEvent(event: Stripe.Event, provider = "stripe
         case "customer.subscription.created":
         case "customer.subscription.updated":
         case "customer.subscription.deleted":
-          await upsertSubscriptionFromStripe(tx, event.data.object as Stripe.Subscription);
+          // The freshly fetched state, not the (possibly stale) event snapshot.
+          if (prefetched.subscription) await upsertSubscriptionFromStripe(tx, prefetched.subscription);
           break;
         case "invoice.paid":
           await handleInvoicePaid(tx, event.data.object as Stripe.Invoice, prefetched);
@@ -339,7 +360,9 @@ export async function processStripeEvent(event: Stripe.Event, provider = "stripe
           const subId = idOf(inv.subscription as any);
           const sub = subId ? await tx.subscription.findUnique({ where: { stripeSubscriptionId: subId } }) : null;
           if (sub) {
-            await tx.subscription.update({ where: { id: sub.id }, data: { status: "PAST_DUE" } });
+            // Status comes from Stripe's current view (PAST_DUE if still unpaid),
+            // so a late failure event can't override a payment that already succeeded.
+            if (prefetched.subscription) await upsertSubscriptionFromStripe(tx, prefetched.subscription);
             await writeAuditLogTx(tx, { userId: sub.userId, action: "BILLING_PAYMENT_FAILED", resource: "Subscription", resourceId: sub.id, metadata: { invoiceId: inv.id } });
           }
           break;

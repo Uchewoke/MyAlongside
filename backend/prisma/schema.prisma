@@ -853,6 +853,11 @@ model AccountCredit {
   reason             String
   stripeBalanceTxnId String?      @unique
   createdById        String?
+  /// PENDING until the Stripe credit is confirmed, then GRANTED. A PENDING row
+  /// survives crashes and is completed by the nightly job.
+  status             String       @default("GRANTED")
+  /// One per grant, e.g. "graduate:<userId>": makes the grant idempotent.
+  idempotencyKey     String?      @unique
   createdAt          DateTime     @default(now())
 
   @@index([userId])

@@ -19,7 +19,7 @@ import { getMonetizationConfig, isFeatureEnabled } from "../lib/platform-setting
 import { withRls, SYSTEM } from "../lib/rls";
 import { writeAuditLogTx } from "../lib/audit";
 import { FRONTEND_URL } from "../lib/stripe";
-import { monthKey } from "../services/billing/billing.service";
+import { monthKey, reconcilePendingCredits } from "../services/billing/billing.service";
 import { autoConfirmDueSessions } from "../services/billing/live-sessions.service";
 import { sendNotificationEmail } from "../services/email.service";
 import { credentialExpiryJob, mentoringMinutesJob, recertificationJob } from "../services/credentialing/jobs";
@@ -122,6 +122,7 @@ const JOBS: Record<string, (now: Date) => Promise<unknown>> = {
     if (await isFeatureEnabled("pricing_v2")) {
       out.expiredSeats = await expireOneTimeSeats(now);
       out.journeyPassPrompts = await journeyPassPrompts(now);
+      out.pendingCredits = await reconcilePendingCredits(now);
     }
     if (await isFeatureEnabled("credentialing_v2")) {
       out.credentials = await credentialExpiryJob(now);

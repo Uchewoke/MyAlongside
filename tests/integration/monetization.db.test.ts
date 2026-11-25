@@ -28,6 +28,8 @@ if (URL_) {
 const run = crypto.randomBytes(4).toString("hex");
 const id = (p: string) => `${p}_${run}`;
 
+const balanceTxns: Record<string, { id: string; metadata: any }[]> = {};
+
 const stripe = {
   subscriptions: { retrieve: vi.fn() },
   charges: { retrieve: vi.fn() },
@@ -37,7 +39,13 @@ const stripe = {
   },
   customers: {
     // A fresh id per call, like Stripe once an idempotency key has expired.
-    createBalanceTransaction: vi.fn(async () => ({ id: `cbtxn_${crypto.randomUUID()}` })),
+    // Remembered per customer so listBalanceTransactions can find them.
+    createBalanceTransaction: vi.fn(async (customer: string, params: any) => {
+      const t = { id: `cbtxn_${crypto.randomUUID()}`, metadata: params?.metadata ?? {} };
+      (balanceTxns[customer] ??= []).push(t);
+      return t;
+    }),
+    listBalanceTransactions: vi.fn(async (customer: string) => ({ data: balanceTxns[customer] ?? [] })),
     create: vi.fn(async () => ({ id: `cus_${crypto.randomUUID()}` })),
   },
 };
@@ -928,12 +936,54 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
       expect(stripe.customers.createBalanceTransaction).toHaveBeenCalledTimes(1);
       expect(await M.billing.maybeGrantGraduateCredit(grad.id)).toBeNull();
 
-      // A Stripe failure releases the claim so a later attempt works.
+      // A Stripe failure leaves a PENDING credit that a later attempt finishes.
       const grad2 = await M.prisma.user.create({ data: { email: `${crypto.randomUUID()}@test.local`, passwordHash: "x", name: "Grad2", role: "MENTOR", journeyCompletedAt: new Date(), stripeCustomerId: id(`cus_grad2_${crypto.randomUUID()}`) } });
       stripe.customers.createBalanceTransaction.mockRejectedValueOnce(new Error("stripe down"));
       await expect(M.billing.maybeGrantGraduateCredit(grad2.id)).rejects.toThrow("stripe down");
-      expect((await M.prisma.user.findUnique({ where: { id: grad2.id } })).graduateCreditGrantedAt).toBeNull();
-      expect(await M.billing.maybeGrantGraduateCredit(grad2.id)).toBeGreaterThan(0);
+      const pending = await withRls(SYSTEM, (tx: any) => tx.accountCredit.findFirst({ where: { userId: grad2.id } }));
+      expect(pending.status).toBe("PENDING");
+      // An immediate second call must not apply it concurrently…
+      expect(await M.billing.maybeGrantGraduateCredit(grad2.id)).toBeNull();
+      // …the nightly job finishes it once it can't still be in flight.
+      await M.billing.reconcilePendingCredits(new Date(Date.now() + 15 * 60_000));
+      expect((await withRls(SYSTEM, (tx: any) => tx.accountCredit.findUnique({ where: { id: pending.id } }))).status).toBe("GRANTED");
+    });
+  });
+
+  describe("review3 #3: graduate credit survives crashes", () => {
+    const grad = async () =>
+      M.prisma.user.create({ data: { email: `${crypto.randomUUID()}@test.local`, passwordHash: "x", name: "Grad", role: "MENTOR", journeyCompletedAt: new Date(), stripeCustomerId: id(`cus_${crypto.randomUUID()}`) } });
+
+    it("a crash right after the claim leaves a pending credit that the nightly job completes", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const u = await grad();
+      // Simulate the process dying after the claim committed (Stripe never called).
+      stripe.customers.createBalanceTransaction.mockRejectedValueOnce(new Error("process killed"));
+      await expect(M.billing.maybeGrantGraduateCredit(u.id)).rejects.toThrow();
+      const row = await withRls(SYSTEM, (tx: any) => tx.accountCredit.findFirst({ where: { userId: u.id } }));
+      expect((await M.prisma.user.findUnique({ where: { id: u.id } })).graduateCreditGrantedAt).not.toBeNull();
+      expect(row.status).toBe("PENDING");
+
+      const later = new Date(Date.now() + 15 * 60_000);
+      const result = await M.billing.reconcilePendingCredits(later);
+      expect(result.completed).toBeGreaterThanOrEqual(1);
+      expect((await withRls(SYSTEM, (tx: any) => tx.accountCredit.findUnique({ where: { id: row.id } }))).status).toBe("GRANTED");
+    });
+
+    it("if Stripe already applied the credit, finishing it reuses that credit instead of crediting twice", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const u = await grad();
+      stripe.customers.createBalanceTransaction.mockRejectedValueOnce(new Error("response lost"));
+      await expect(M.billing.maybeGrantGraduateCredit(u.id)).rejects.toThrow();
+      const row = await withRls(SYSTEM, (tx: any) => tx.accountCredit.findFirst({ where: { userId: u.id } }));
+      // Stripe had actually applied it (tagged with our credit id) before the response was lost.
+      balanceTxns[u.stripeCustomerId] = [{ id: id("cbtxn_already_applied"), metadata: { accountCreditId: row.id } }];
+      stripe.customers.createBalanceTransaction.mockClear();
+
+      await M.billing.reconcilePendingCredits(new Date(Date.now() + 15 * 60_000)); // e.g. days later: Stripe's key has expired
+      const done = await withRls(SYSTEM, (tx: any) => tx.accountCredit.findUnique({ where: { id: row.id } }));
+      expect(done).toMatchObject({ status: "GRANTED", stripeBalanceTxnId: id("cbtxn_already_applied") });
+      expect(stripe.customers.createBalanceTransaction).not.toHaveBeenCalled();
     });
   });
 

@@ -504,43 +504,100 @@ export async function completeJourney(userId: string): Promise<void> {
  * to their Stripe customer balance. Idempotent.
  */
 export async function maybeGrantGraduateCredit(userId: string): Promise<number | null> {
-  // Claim the grant FIRST with a conditional update: of any concurrent or
-  // retried calls, exactly one wins; the rest see count 0 and stop. (Stripe's
-  // idempotency key alone isn't enough: it expires after 24h and doesn't stop
-  // a second AccountCredit row.)
-  const claimedAt = new Date();
-  const claim = await prisma.user.updateMany({
-    where: { id: userId, journeyCompletedAt: { not: null }, graduateCreditGrantedAt: null },
-    data: { graduateCreditGrantedAt: claimedAt },
-  });
-  if (claim.count !== 1) return null;
-
-  try {
-    const config = await getMonetizationConfig();
-    const user = await prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { stripeCustomerId: true } });
-    const lastPaid = await withRls(SYSTEM, (tx) =>
-      tx.subscriptionPayment.findFirst({ where: { userId, status: "PAID", stripeInvoiceId: { not: null } }, orderBy: { paidAt: "desc" } })
-    );
-    const amount = lastPaid?.amountCents ?? config.pricing.graduateCreditCents;
-    const customerId = user.stripeCustomerId ?? (await ensureStripeCustomer(userId));
-    const txn = await getStripe().customers.createBalanceTransaction(
-      customerId,
-      { amount: -amount, currency: config.pricing.currency, description: "Graduate → Mentor credit — thank you for paying it forward" },
-      { idempotencyKey: `graduate-credit-${userId}` }
-    );
-    await withRls(SYSTEM, async (tx) => {
-      await tx.accountCredit.create({
-        data: { userId, amountCents: amount, source: "GRADUATE_CREDIT", reason: lastPaid ? "Last paid month refunded as credit" : "Graduate credit", stripeBalanceTxnId: txn.id },
-      });
-      await writeAuditLogTx(tx, { userId, action: "BILLING_GRADUATE_CREDIT_GRANTED", resource: "AccountCredit", metadata: { amountCents: amount } });
+  // 1. In ONE transaction: claim the grant and write a PENDING credit row.
+  //    Exactly one concurrent caller wins the claim; and because the claim and
+  //    the pending row commit together, a crash can never leave a claimed
+  //    grant with nothing to finish.
+  const config = await getMonetizationConfig();
+  const pending = await withRls(SYSTEM, async (tx) => {
+    const claim = await tx.user.updateMany({
+      where: { id: userId, journeyCompletedAt: { not: null }, graduateCreditGrantedAt: null },
+      data: { graduateCreditGrantedAt: new Date() },
     });
-    return amount;
-  } catch (err) {
-    // Nothing was credited (or it will be deduped by the idempotency key on
-    // retry): release our claim so a later attempt can grant it.
-    await prisma.user.updateMany({ where: { id: userId, graduateCreditGrantedAt: claimedAt }, data: { graduateCreditGrantedAt: null } });
-    throw err;
+    if (claim.count !== 1) {
+      // Already claimed by someone else. Resume only a credit an earlier attempt
+      // left PENDING long enough ago that it can't still be in flight — a
+      // concurrent caller must not apply the same credit at Stripe twice.
+      const existing = await tx.accountCredit.findUnique({ where: { idempotencyKey: graduateCreditKey(userId) } });
+      return existing && existing.createdAt < new Date(Date.now() - PENDING_CREDIT_STALE_MS) ? existing : null;
+    }
+    const lastPaid = await tx.subscriptionPayment.findFirst({ where: { userId, status: "PAID", stripeInvoiceId: { not: null } }, orderBy: { paidAt: "desc" } });
+    const row = await tx.accountCredit.create({
+      data: {
+        userId,
+        amountCents: lastPaid?.amountCents ?? config.pricing.graduateCreditCents,
+        source: "GRADUATE_CREDIT",
+        reason: lastPaid ? "Last paid month refunded as credit" : "Graduate credit",
+        status: "PENDING",
+        idempotencyKey: graduateCreditKey(userId),
+      },
+    });
+    await writeAuditLogTx(tx, { userId, action: "BILLING_GRADUATE_CREDIT_PENDING", resource: "AccountCredit", resourceId: row.id, metadata: { amountCents: row.amountCents } });
+    return row;
+  });
+  if (!pending || pending.status !== "PENDING") return null;
+  // 2. Apply it at Stripe. If this fails, the row stays PENDING and the
+  //    nightly job (reconcilePendingCredits) finishes it.
+  return completePendingCredit(pending.id);
+}
+
+const graduateCreditKey = (userId: string) => `graduate:${userId}`;
+/** A PENDING credit younger than this may still be in flight in another request. */
+const PENDING_CREDIT_STALE_MS = 10 * 60_000;
+
+/**
+ * Apply a PENDING credit at Stripe exactly once. The balance transaction is
+ * tagged with the credit's id, so before creating one we look for an existing
+ * tagged transaction. That covers a crash after Stripe succeeded, and retries
+ * after Stripe's 24-hour idempotency window.
+ */
+export async function completePendingCredit(creditId: string): Promise<number | null> {
+  const config = await getMonetizationConfig();
+  const row = await withRls(SYSTEM, (tx) => tx.accountCredit.findUnique({ where: { id: creditId } }));
+  if (!row || row.status !== "PENDING") return null;
+  const user = await prisma.user.findUniqueOrThrow({ where: { id: row.userId }, select: { stripeCustomerId: true } });
+  const customerId = user.stripeCustomerId ?? (await ensureStripeCustomer(row.userId));
+  const stripe = getStripe();
+
+  const existing = await stripe.customers.listBalanceTransactions(customerId, { limit: 100 });
+  const txn =
+    existing.data.find((t) => t.metadata?.accountCreditId === row.id) ??
+    (await stripe.customers.createBalanceTransaction(
+      customerId,
+      {
+        amount: -row.amountCents,
+        currency: config.pricing.currency,
+        description: "Graduate → Mentor credit — thank you for paying it forward",
+        metadata: { accountCreditId: row.id },
+      },
+      { idempotencyKey: `account-credit-${row.id}` }
+    ));
+
+  await withRls(SYSTEM, async (tx) => {
+    const done = await tx.accountCredit.updateMany({ where: { id: row.id, status: "PENDING" }, data: { status: "GRANTED", stripeBalanceTxnId: txn.id } });
+    if (done.count === 1) {
+      await writeAuditLogTx(tx, { userId: row.userId, action: "BILLING_GRADUATE_CREDIT_GRANTED", resource: "AccountCredit", resourceId: row.id, metadata: { amountCents: row.amountCents, stripeBalanceTxnId: txn.id } });
+    }
+  });
+  return row.amountCents;
+}
+
+/** Nightly: finish credits left PENDING by a crash or a Stripe outage. */
+export async function reconcilePendingCredits(now = new Date()): Promise<{ completed: number; failed: number }> {
+  const stale = await withRls(SYSTEM, (tx) =>
+    tx.accountCredit.findMany({ where: { status: "PENDING", createdAt: { lt: new Date(now.getTime() - PENDING_CREDIT_STALE_MS) } }, select: { id: true } })
+  );
+  let completed = 0;
+  let failed = 0;
+  for (const { id } of stale) {
+    try {
+      if ((await completePendingCredit(id)) !== null) completed++;
+    } catch (err) {
+      failed++;
+      console.error("[credits] could not complete pending credit", id, err);
+    }
   }
+  return { completed, failed };
 }
 
 // ── Mentee-facing billing summary ─────────────────────────────────────────────
@@ -553,7 +610,7 @@ export async function getBillingSummary(userId: string) {
       orderBy: { createdAt: "desc" },
       take: 10,
     });
-    const credits = await tx.accountCredit.findMany({ where: { userId }, orderBy: { createdAt: "desc" } });
+    const credits = await tx.accountCredit.findMany({ where: { userId, status: "GRANTED" }, orderBy: { createdAt: "desc" } });
     const scholarship = await tx.scholarshipRequest.findFirst({ where: { userId }, orderBy: { createdAt: "desc" } });
     return {
       subscriptions: subs.map((s: any) => ({

@@ -9,6 +9,7 @@ import { MockUser } from "@/lib/mock-data";
 import { LIFE_EVENTS, MENTOR_AVAILABILITY } from "@/lib/constants";
 import { connectWithMentor } from "@/lib/connect";
 import { clsx } from "clsx";
+import { CredentialBadges } from "@/components/monetization/Shared";
 
 interface MentorCardProps {
   mentor: MockUser;
@@ -65,6 +66,11 @@ export default function MentorCard({ mentor, compact = false }: MentorCardProps)
             )}
           </div>
           <p className="mt-0.5 text-xs text-stone-500 line-clamp-1">{mentor.tagline}</p>
+          {mentor.credential && mentor.credential.level >= 1 && (
+            <div className="mt-1">
+              <CredentialBadges credential={{ ...mentor.credential, badges: mentor.credential.badges.slice(0, 1) }} />
+            </div>
+          )}
           <div className="mt-1.5 flex flex-wrap gap-1">
             {events.map((e) => e && (
               <span key={e.id} className={clsx("badge border text-[10px]", e.color)}>
@@ -115,6 +121,9 @@ export default function MentorCard({ mentor, compact = false }: MentorCardProps)
               )}
             </div>
             <p className="text-xs text-stone-500">{mentor.location}</p>
+            <div className="mt-1.5">
+              <CredentialBadges credential={mentor.credential} />
+            </div>
           </div>
         </Link>
         <span className={clsx("badge text-xs flex-shrink-0", availability.color)}>

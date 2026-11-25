@@ -112,7 +112,6 @@ Not run in this session: there were no Stripe test credentials. Use `stripe list
 - **Object storage:** documents use the local private-disk adapter, which fits the single VM. Implement `DocumentStorage` for S3 or R2 before running more than one API instance.
 - **Checkr:** the adapter follows Checkr's documented candidate/invitation/webhook flow. Verify the field names and your package slug against your account before going live.
 - **Partial refunds** are logged as `BILLING_PARTIAL_REFUND_NEEDS_REVIEW` for an admin adjustment. Only full refunds and disputes claw back automatically.
-- **Mentor cards** in search lists don't show badges yet. Mentor profiles do. `MentorCard` uses the mock-data `MockUser` shape, so adding badges there needs a small mapper change in `lib/mentors.ts`.
 - `/mentors/earn` renders inside the dashboard layout, as `/mentors/[id]` already does, because it lives under `app/mentors/layout.tsx`.
 - **Mentor name exposure:** the existing mentor list and profile already return `User.name`. The new credential data never adds legal names, but decide whether mentor display names should follow `displayNameMode`.
 - **Active weeks** use fixed calendar buckets (days 1–7, 8–14, 15–21, 22–28, 29–end, in UTC). That's deterministic and documented in `services/payouts/rules.ts`.

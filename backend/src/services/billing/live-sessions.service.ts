@@ -165,7 +165,14 @@ export async function reportNoShow(sessionId: string, reporterId: string) {
     if (s.status !== "BOOKED" || s.startsAt > new Date()) throw new BillingError("No-shows can be reported after the start time.", 409);
     // Once the mentor has confirmed the session happened, a disagreement is a
     // dispute (reviewed by a person), not a no-show that cancels their pay.
-    if (s.mentorConfirmedAt) throw new BillingError("Your mentor has confirmed this session. If it didn't happen, please dispute it instead.", 409);
+    if (s.mentorConfirmedAt) {
+      throw new BillingError(
+        reporterId === s.mentorId
+          ? "You've already confirmed this session happened, so it can't be reported as a no-show. If you confirmed by mistake, please contact support."
+          : "Your mentor has confirmed this session. If it didn't happen, please dispute it instead.",
+        409
+      );
+    }
     const mentorReported = reporterId === s.mentorId;
     await tx.liveSession.update({ where: { id: s.id }, data: { status: mentorReported ? "NO_SHOW_MENTEE" : "NO_SHOW_MENTOR" } });
     if (!mentorReported) await refundAllowance(tx, s);

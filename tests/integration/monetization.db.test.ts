@@ -779,7 +779,9 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
         });
       });
       await expect(live.cancelSession(s.id, mentee.id)).rejects.toMatchObject({ status: 409 });
-      await expect(live.reportNoShow(s.id, mentee.id)).rejects.toMatchObject({ status: 409 });
+      await expect(live.reportNoShow(s.id, mentee.id)).rejects.toThrow(/dispute it instead/);
+      // review3 #9: the mentor gets wording meant for them, not the mentee's.
+      await expect(live.reportNoShow(s.id, mentor.id)).rejects.toThrow(/You've already confirmed this session/);
       const still = await withRls(SYSTEM, (tx: any) => tx.liveSession.findUnique({ where: { id: s.id } }));
       expect(still.status).toBe("BOOKED");
       await live.disputeSession(s.id, mentee.id, "It didn't actually happen");

@@ -987,6 +987,36 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
     });
   });
 
+  describe("review3 #6: reopening a resolved incident", () => {
+    it("re-pauses for a report that justified a pause, and not for one that didn't", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const quality = await import("../../backend/src/services/credentialing/quality.service");
+      const mentor = await user("MENTOR");
+      const paused = async () => (await withRls(SYSTEM, (tx: any) => tx.mentorCredentialProfile.findUnique({ where: { userId: mentor.id } })))?.matchingPaused ?? false;
+      const mk = async (contacted: boolean) => {
+        const mentee = await user("SEEKER");
+        const m = await M.prisma.match.create({ data: { seekerId: mentee.id, mentorId: mentor.id, status: "ACTIVE", conversation: { create: {} } }, include: { conversation: true } });
+        if (contacted) await M.prisma.message.create({ data: { conversationId: m.conversation.id, senderId: mentor.id, content: "hi" } });
+        return quality.reportIncident(mentee.id, { mentorId: mentor.id, matchId: m.id, category: "other", description: "something to look at" });
+      };
+
+      const x = await mk(true);
+      await quality.adminUpdateIncident("adminA", x.id, "UNSUBSTANTIATED");
+      expect(await paused()).toBe(false);
+      // New evidence: reopen it. The mentor must be paused again while it's open.
+      await quality.adminUpdateIncident("adminA", x.id, "UNDER_REVIEW");
+      expect(await paused()).toBe(true);
+      await quality.adminUpdateIncident("adminA", x.id, "UNSUBSTANTIATED");
+      expect(await paused()).toBe(false);
+
+      // Reopening a report that never justified a pause doesn't pause.
+      const quiet = await mk(false);
+      await quality.adminUpdateIncident("adminA", quiet.id, "UNSUBSTANTIATED");
+      await quality.adminUpdateIncident("adminA", quiet.id, "UNDER_REVIEW");
+      expect(await paused()).toBe(false);
+    });
+  });
+
   // ── Credential expiry ───────────────────────────────────────────────────────
 
   describe("credential expiry", () => {

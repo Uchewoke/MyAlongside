@@ -128,13 +128,16 @@ export async function adminUpdateIncident(adminId: string, incidentId: string, s
       where: { id: i.id },
       data: { status, triageNotes: notes?.slice(0, 4000) ?? i.triageNotes, reviewerId: adminId, resolvedAt: resolved ? new Date() : null },
     });
-    // Triage (UNDER_REVIEW) never changes the pause: a report that was filed
-    // without an automatic pause must not start one just because someone
-    // looked at it. Only resolving an incident re-evaluates the pause, and the
-    // mentor stays paused only for a substantiated incident or another open
+    // Triage between open states (REPORTED → UNDER_REVIEW) never changes the
+    // pause: a report filed without an automatic pause must not start one just
+    // because someone looked at it. Resolving or reopening re-evaluates it, and
+    // the mentor stays paused only for a substantiated incident or an open
     // report that itself justified a pause.
+    // Re-evaluate whenever an incident crosses between open and resolved, in
+    // EITHER direction: reopening a resolved pausing report must re-pause.
+    const wasResolved = i.status === "SUBSTANTIATED" || i.status === "UNSUBSTANTIATED";
     let mentorPaused: boolean | undefined;
-    if (resolved) {
+    if (resolved || wasResolved) {
       const [openPausing, substantiated] = await Promise.all([
         tx.safetyIncident.count({ where: { mentorId: i.mentorId, status: { in: ["REPORTED", "UNDER_REVIEW"] }, pausesMentor: true } }),
         tx.safetyIncident.count({ where: { mentorId: i.mentorId, status: "SUBSTANTIATED" } }),

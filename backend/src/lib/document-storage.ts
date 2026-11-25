@@ -1,23 +1,27 @@
 /**
  * Private document storage for credential uploads.
  *
- * The adapter interface lets production swap in S3/R2/GCS. The bundled
- * implementation stores files on local disk OUTSIDE the web root
- * (CREDENTIAL_STORAGE_DIR) and serves them only through short-lived
- * HMAC-signed URLs (`/api/files/<token>`), which works for the single-VM
- * deployment in backend/deploy. Nothing here is ever publicly listable.
+ * DOCUMENT_STORAGE selects the adapter:
+ *   local (default) — files on local disk OUTSIDE the web root
+ *                     (CREDENTIAL_STORAGE_DIR), served only through short-lived
+ *                     HMAC-signed URLs (`/api/files/<token>`). Fine for one VM.
+ *   s3              — any S3-compatible bucket: AWS S3 or Cloudflare R2. Objects
+ *                     are private; browsers get 5-minute presigned GET URLs.
+ *                     Required once more than one API instance runs.
+ * Nothing here is ever publicly listable.
  */
 
 import fs from "fs/promises";
 import path from "path";
 import crypto from "crypto";
 import { hmacSign, timingSafeEqualStr } from "./secure-crypto";
+import { S3DocumentStorage } from "./s3-document-storage";
 
 export interface DocumentStorage {
   put(key: string, body: Buffer, contentType: string): Promise<void>;
   get(key: string): Promise<{ body: Buffer; contentType: string } | null>;
   /** Short-lived URL a browser can open. */
-  signedUrl(key: string, ttlSeconds: number): string;
+  signedUrl(key: string, ttlSeconds: number): Promise<string>;
 }
 
 export const ALLOWED_DOCUMENT_TYPES = new Set(["application/pdf", "image/png", "image/jpeg", "image/webp"]);
@@ -48,7 +52,7 @@ export function verifyFileToken(token: string, now = Date.now()): string | null 
 }
 
 /** Keys are server-generated; reject anything that could escape the storage dir. */
-function safeKey(key: string): string {
+export function safeKey(key: string): string {
   if (!/^[a-zA-Z0-9/_-]+(\.[a-z0-9]+)?$/.test(key) || key.includes("..")) throw new Error("Invalid storage key.");
   return key;
 }
@@ -77,7 +81,7 @@ export class LocalPrivateStorage implements DocumentStorage {
     }
   }
 
-  signedUrl(key: string, ttlSeconds: number): string {
+  async signedUrl(key: string, ttlSeconds: number): Promise<string> {
     return `${this.apiBaseUrl}/api/files/${signFileToken(safeKey(key), ttlSeconds)}`;
   }
 }
@@ -86,6 +90,10 @@ let storage: DocumentStorage | null = null;
 
 export function getDocumentStorage(): DocumentStorage {
   if (storage) return storage;
+  if (process.env.DOCUMENT_STORAGE === "s3") {
+    storage = S3DocumentStorage.fromEnv();
+    return storage;
+  }
   const root = process.env.CREDENTIAL_STORAGE_DIR ?? path.resolve(process.cwd(), ".private-storage");
   storage = new LocalPrivateStorage(root, process.env.API_BASE_URL ?? "http://localhost:4000");
   return storage;

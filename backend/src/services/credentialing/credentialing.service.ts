@@ -446,7 +446,7 @@ export async function credentialDocumentUrl(viewer: { userId: string; isAdmin: b
     const c = await tx.externalCredential.findUnique({ where: { id: credentialId } });
     if (!c?.documentKey) throw new CredentialError("Document not found.", 404);
     await writeAuditLogTx(tx, { userId: viewer.userId, action: "CREDENTIAL_DOCUMENT_VIEWED", resource: "ExternalCredential", resourceId: c.id, metadata: { reason: reason.slice(0, 300), asAdmin: viewer.isAdmin } });
-    return { url: getDocumentStorage().signedUrl(c.documentKey, config.credentialing.signedUrlTtlSeconds), expiresInSeconds: config.credentialing.signedUrlTtlSeconds };
+    return { url: await getDocumentStorage().signedUrl(c.documentKey, config.credentialing.signedUrlTtlSeconds), expiresInSeconds: config.credentialing.signedUrlTtlSeconds };
   });
 }
 

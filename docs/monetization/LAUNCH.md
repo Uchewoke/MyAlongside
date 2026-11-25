@@ -27,6 +27,8 @@ Everything sits behind three flags, all **off** by default: `pricing_v2`, `crede
 | `DATA_ENCRYPTION_KEY` | **Required.** 32 random bytes, base64. Encrypts credential numbers and gift codes. Losing it makes those unreadable, so store it in your secrets manager. |
 | `FILE_URL_SIGNING_KEY` | **Required.** 32+ random characters. Signs 5-minute document URLs. |
 | `STRIPE_CONNECT_WEBHOOK_SECRET` | Secret for the Connect endpoint `/api/stripe/connect-webhook` (`account.updated`). |
+| `DOCUMENT_STORAGE` | `local` (default, one VM) or `s3` (AWS S3 or Cloudflare R2). Use `s3` before running more than one API instance. |
+| `S3_BUCKET`, `S3_REGION`, `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_SSE`, `S3_KEY_PREFIX` | For `DOCUMENT_STORAGE=s3`. The bucket must be private, with keys scoped to that bucket only. For R2: `S3_REGION=auto` and `S3_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com`, no `S3_SSE`. For AWS: omit `S3_ENDPOINT` and set `S3_SSE=AES256`. Browsers only get 5-minute presigned download links. |
 | `CREDENTIAL_STORAGE_DIR` | Private document directory. Must sit outside the web root on an encrypted, backed-up disk, and appear in the systemd `ReadWritePaths`. |
 | `IDENTITY_PROVIDER` | `stripe` in production (`mock` is refused in production). |
 | `BACKGROUND_CHECK_PROVIDER`, `CHECKR_API_KEY`, `CHECKR_PACKAGE` | `checkr` in production. Point the Checkr webhook at `/api/credentialing/webhooks/background`. |
@@ -47,7 +49,7 @@ Everything sits behind three flags, all **off** by default: `pricing_v2`, `crede
 - [ ] **Clinical/peer-support review** of all 14 training modules, especially crisis and mandated reporting. The content is a draft. Bump each module's `version` after edits.
 - [ ] **DB role has no `BYPASSRLS`.** Run `SELECT rolname, rolbypassrls, rolsuper FROM pg_roles WHERE rolname = current_user;` as the app's connection user. Both values must be `false`. On Neon, run the app as a dedicated role you create (`CREATE ROLE myalongside_app LOGIN PASSWORD '…' NOBYPASSRLS;`) that **owns** the tables, or is granted them. Don't use a role with `BYPASSRLS`. If the role bypasses RLS, the policies are silently skipped. The application-level checks still hold, but you lose the second layer.
 - [ ] Generate `DATA_ENCRYPTION_KEY` and `FILE_URL_SIGNING_KEY` and add them to `backend/.env` on the VM.
-- [ ] Create `CREDENTIAL_STORAGE_DIR` (owner `deploy`, mode 700) and add it to `ReadWritePaths` in both systemd units.
+- [ ] Document storage: either create `CREDENTIAL_STORAGE_DIR` (owner `deploy`, mode 700) and add it to `ReadWritePaths` in both systemd units, **or** set `DOCUMENT_STORAGE=s3` with a private S3/R2 bucket (block public access, bucket-scoped keys, versioning on).
 
 ### Deploy (flags still off)
 - [ ] Merge, then deploy. `deploy.sh` runs `prisma migrate deploy`. The migration is purely additive, so it's safe with existing data.
@@ -109,7 +111,6 @@ Not run in this session: there were no Stripe test credentials. Use `stripe list
 
 - **Video/voice:** live sessions store a `meetingUrl`; no video provider is integrated.
 - **SMS:** gift codes go out by email only.
-- **Object storage:** documents use the local private-disk adapter, which fits the single VM. Implement `DocumentStorage` for S3 or R2 before running more than one API instance.
 - **Checkr:** the adapter follows Checkr's documented candidate/invitation/webhook flow. Verify the field names and your package slug against your account before going live.
 - **Partial refunds** are logged as `BILLING_PARTIAL_REFUND_NEEDS_REVIEW` for an admin adjustment. Only full refunds and disputes claw back automatically.
 - `/mentors/earn` renders inside the dashboard layout, as `/mentors/[id]` already does, because it lives under `app/mentors/layout.tsx`.

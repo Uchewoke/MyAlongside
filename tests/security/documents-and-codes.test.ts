@@ -29,7 +29,7 @@ describe("private document URLs", () => {
     const { LocalPrivateStorage } = await import("../../backend/src/lib/document-storage");
     const s = new LocalPrivateStorage(path.join(os.tmpdir(), "ma-test-storage"), "http://localhost:4000");
     await expect(s.put("../../etc/passwd", Buffer.from("x"), "text/plain")).rejects.toThrow(/Invalid storage key/);
-    expect(() => s.signedUrl("a/../b.pdf", 60)).toThrow(/Invalid storage key/);
+    await expect(s.signedUrl("a/../b.pdf", 60)).rejects.toThrow(/Invalid storage key/);
   });
 });
 

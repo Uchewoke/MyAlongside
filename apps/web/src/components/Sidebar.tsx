@@ -20,6 +20,7 @@ import {
   X,
   Award,
   Wallet,
+  CalendarClock,
 } from "lucide-react";
 import { clsx } from "clsx";
 import { useState } from "react";
@@ -68,9 +69,13 @@ export default function Sidebar({
       ? [
           ...(features.credentialing_v2 ? [{ href: "/mentor/ladder", icon: Award, label: "Mentor Ladder" }] : []),
           ...(features.mentor_payouts ? [{ href: "/mentor/earnings", icon: Wallet, label: "Earnings" }] : []),
+          ...(features.pricing_v2 ? [{ href: "/sessions", icon: CalendarClock, label: "Live Sessions" }] : []),
         ]
       : features.pricing_v2
-        ? [{ href: "/dashboard/billing", icon: Wallet, label: "Billing" }]
+        ? [
+            { href: "/sessions", icon: CalendarClock, label: "Live Sessions" },
+            { href: "/dashboard/billing", icon: Wallet, label: "Billing" },
+          ]
         : [];
   const baseNav: { href: string; icon: typeof Users; label: string; badge?: number }[] = user.role === "MENTOR" ? MENTOR_NAV_ITEMS : SEEKER_NAV_ITEMS;
   const navItems = [...baseNav.map((item) => (features.pricing_v2 && item.href === "/dashboard/paywall" ? { ...item, href: "/pricing", label: "Plans" } : item)), ...extraNav];

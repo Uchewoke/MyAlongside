@@ -103,7 +103,7 @@ async function sessionReminders(now: Date) {
       await sendNotificationEmail(u.email, `Reminder: live session ${field === "reminder1hSentAt" ? "in about an hour" : "tomorrow"}`, [
         `Your ${s.mode.toLowerCase()} session starts at ${s.startsAt.toUTCString()}.`,
         "MyAlongside mentors offer peer support from lived experience. This is not a substitute for professional care. In crisis, call or text 988 or call 911.",
-      ], { label: "Open MyAlongside", url: `${FRONTEND_URL}/dashboard` });
+      ], { label: "Open your session", url: `${FRONTEND_URL}/sessions` });
     }
     await withRls(SYSTEM, (tx) => tx.liveSession.update({ where: { id: s.id }, data: { [field]: now } }));
     sent++;

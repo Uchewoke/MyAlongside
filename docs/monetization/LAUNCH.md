@@ -17,7 +17,7 @@ Everything sits behind three flags, all **off** by default: `pricing_v2`, `crede
 | Earnings rules, payouts, Connect, clawbacks | `backend/src/services/payouts/*`, `routes/payouts.routes.ts` |
 | Admin APIs | `backend/src/routes/admin-monetization.routes.ts` |
 | Jobs | `backend/src/jobs/run.ts` plus `backend/deploy/systemd/myalongside-job*` |
-| Web pages | `/pricing`, `/pricing/gift`, `/redeem`, `/dashboard/billing`, `/mentor/ladder`, `/mentor/training/[key]`, `/mentor/earnings`, `/mentors/earn`, `/sponsor-report` |
+| Web pages | `/sessions` (book, join, confirm; mentor availability), `/pricing`, `/pricing/gift`, `/redeem`, `/dashboard/billing`, `/mentor/ladder`, `/mentor/training/[key]`, `/mentor/earnings`, `/mentors/earn`, `/sponsor-report` |
 | Admin console | `/monetization` (overview + flags), `/pricing`, `/sponsors`, `/credentialing`, `/safety`, `/payouts` |
 
 ## New environment variables (backend)
@@ -32,6 +32,9 @@ Everything sits behind three flags, all **off** by default: `pricing_v2`, `crede
 | `CREDENTIAL_STORAGE_DIR` | Private document directory. Must sit outside the web root on an encrypted, backed-up disk, and appear in the systemd `ReadWritePaths`. |
 | `IDENTITY_PROVIDER` | `stripe` in production (`mock` is refused in production). |
 | `BACKGROUND_CHECK_PROVIDER`, `CHECKR_API_KEY`, `CHECKR_PACKAGE` | `checkr` in production. Point the Checkr webhook at `/api/credentialing/webhooks/background`. |
+| `VIDEO_PROVIDER` | `daily` (recommended) or `jaas` (8x8 Jitsi as a Service). `mock` (public meet.jit.si) is dev-only and refused in production. |
+| `DAILY_API_KEY`, `DAILY_DOMAIN` | For `daily`. Rooms are private, max 2 people, expire after the session; each person gets their own token. |
+| `JAAS_APP_ID`, `JAAS_KEY_ID`, `JAAS_PRIVATE_KEY` | For `jaas`. Upload the matching public key in the JaaS console. |
 | `SAFETY_NOTIFY_TO` | Recipients for incident and crisis escalation emails (falls back to `NOTIFY_TO`). |
 | `FEATURE_PRICING_V2` / `FEATURE_CREDENTIALING_V2` / `FEATURE_MENTOR_PAYOUTS` | Optional env defaults. Admin console toggles win. |
 
@@ -65,6 +68,8 @@ Everything sits behind three flags, all **off** by default: `pricing_v2`, `crede
 
   Then create a **Connect** webhook endpoint for `account.updated` → `/api/stripe/connect-webhook`.
 - [ ] Enable Stripe Connect (Express), Stripe Identity, and the Customer Portal settings for pause and plan switching.
+- [ ] Video: create the Daily (or JaaS) account, set `VIDEO_PROVIDER` and its keys, and confirm in the provider dashboard that recording is disabled on your plan. If you need a BAA, check the provider offers one on your plan.
+- [ ] Update the privacy policy: it currently names Jitsi Meet as peer-to-peer video. Guide sessions will use the provider you choose.
 - [ ] Install the systemd timers (see the header of `myalongside-job@.service`).
 
 ### Turn on, in this order
@@ -109,7 +114,6 @@ Not run in this session: there were no Stripe test credentials. Use `stripe list
 
 ## Known gaps and follow-ups
 
-- **Video/voice:** live sessions store a `meetingUrl`; no video provider is integrated.
 - **SMS:** gift codes go out by email only.
 - **Checkr:** the adapter follows Checkr's documented candidate/invitation/webhook flow. Verify the field names and your package slug against your account before going live.
 - **Partial refunds** are logged as `BILLING_PARTIAL_REFUND_NEEDS_REVIEW` for an admin adjustment. Only full refunds and disputes claw back automatically.

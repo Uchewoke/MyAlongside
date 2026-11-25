@@ -312,6 +312,53 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
     });
   });
 
+  // ── Live session video ──────────────────────────────────────────────────────
+
+  describe("joining a live Guide session", () => {
+    it("only the two participants get in, only inside the window, and both land in the same private room", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const live = await import("../../backend/src/services/billing/live-sessions.service");
+      const video = await import("../../backend/src/services/billing/video-provider");
+      const joins: { room: string; who: any }[] = [];
+      video.setVideoProviderForTests({
+        name: "daily",
+        ensureRoom: async () => undefined,
+        joinUrl: async (room: any, who: any) => {
+          joins.push({ room: room.roomName, who });
+          return `https://test.daily.co/${room.roomName}?t=${who.id}`;
+        },
+      });
+      const guide = await user("MENTOR");
+      const mentee = await M.prisma.user.create({ data: { email: `${crypto.randomUUID()}@test.local`, passwordHash: "x", name: "Jordan Lee", role: "SEEKER", settings: { general: { anonymousMode: true } } } });
+      const stranger = await user("SEEKER");
+      const gp = await price("g1999v", "GUIDE", 1999);
+      const startsAt = new Date(Date.now() + 5 * 60_000);
+      const session = await withRls(SYSTEM, async (tx: any) => {
+        await tx.mentorCredentialProfile.create({ data: { userId: guide.id, level: 3 } });
+        const sub = await tx.subscription.create({ data: { userId: mentee.id, planId: gp.planId, status: "ACTIVE", source: "STRIPE", currentPeriodStart: new Date(), currentPeriodEnd: new Date(Date.now() + 2e9) } });
+        return tx.liveSession.create({ data: { menteeId: mentee.id, mentorId: guide.id, subscriptionId: sub.id, startsAt, mode: "VIDEO" } });
+      });
+
+      await expect(live.joinSession(session.id, stranger.id)).rejects.toThrow(/not found/i);
+      await expect(live.joinSession(session.id, mentee.id, new Date(startsAt.getTime() - 20 * 60_000))).rejects.toThrow(/You can join from/);
+      await expect(live.joinSession(session.id, mentee.id, new Date(startsAt.getTime() + 2 * 3_600_000))).rejects.toThrow(/passed/);
+
+      const [a, b] = await Promise.all([live.joinSession(session.id, mentee.id), live.joinSession(session.id, guide.id)]);
+      expect(a.provider).toBe("daily");
+      expect(new Set(joins.map((j) => j.room)).size).toBe(1); // concurrent joins → one room
+      const stored = await withRls(SYSTEM, (tx: any) => tx.liveSession.findUnique({ where: { id: session.id } }));
+      expect(stored.videoRoomName).toBe(joins[0].room);
+      expect(stored.videoRoomName).not.toContain(session.id);
+      expect(joins.find((j) => j.who.id === mentee.id)!.who).toMatchObject({ displayName: "Mentee", isHost: false });
+      expect(joins.find((j) => j.who.id === guide.id)!.who).toMatchObject({ isHost: true });
+      expect(a.url).not.toBe(b.url); // personal links
+
+      const listed = await live.listMySessions(mentee.id);
+      expect(listed[0]).not.toHaveProperty("videoRoomName");
+      video.setVideoProviderForTests(null);
+    });
+  });
+
   // ── Scholarships & jobs ─────────────────────────────────────────────────────
 
   describe("Pay It Forward scholarships", () => {

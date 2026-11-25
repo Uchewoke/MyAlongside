@@ -18,6 +18,7 @@ import { writeAuditLogTx } from "../../lib/audit";
 import { getMonetizationConfig, isFeatureEnabled } from "../../lib/platform-settings";
 import { BillingError, addMonths } from "./billing.service";
 import { getUserEntitlements } from "./entitlements";
+import { getVideoProvider, newRoomName } from "./video-provider";
 
 const CANCEL_FREE_HOURS = 24;
 const MIN_LEAD_MINUTES = 120;
@@ -214,7 +215,129 @@ export async function autoConfirmDueSessions(now = new Date()): Promise<number> 
 }
 
 export async function listMySessions(userId: string) {
-  return withRls({ role: "SEEKER", userId }, (tx) =>
+  const sessions = await withRls({ role: "SEEKER", userId }, (tx) =>
     tx.liveSession.findMany({ where: { OR: [{ menteeId: userId }, { mentorId: userId }] }, orderBy: { startsAt: "desc" }, take: 50 })
   );
+  const others = await prisma.user.findMany({
+    where: { id: { in: [...new Set(sessions.flatMap((s: any) => [s.menteeId, s.mentorId]))] } },
+    select: { id: true, name: true, settings: true },
+  });
+  const byId = new Map(others.map((u) => [u.id, u]));
+  return sessions.map((s: any) => {
+    const asMentor = s.mentorId === userId;
+    const other = byId.get(asMentor ? s.menteeId : s.mentorId);
+    const { opens, closes } = joinWindow(s);
+    return {
+      id: s.id,
+      role: asMentor ? "mentor" : "mentee",
+      otherName: other ? videoDisplayName(other, asMentor ? "mentee" : "mentor") : "—",
+      startsAt: s.startsAt,
+      durationMinutes: s.durationMinutes,
+      mode: s.mode,
+      status: s.status,
+      actualMinutes: s.actualMinutes,
+      mentorConfirmedAt: s.mentorConfirmedAt,
+      menteeConfirmedAt: s.menteeConfirmedAt,
+      autoConfirmAt: s.autoConfirmAt,
+      joinOpensAt: opens,
+      joinClosesAt: closes,
+    };
+  });
+}
+
+// ── Joining (video) ───────────────────────────────────────────────────────────
+
+/** Join opens 10 minutes before start and closes 15 minutes after the scheduled end. */
+export const JOIN_OPENS_MINUTES = 10;
+export const JOIN_GRACE_MINUTES = 15;
+
+export function joinWindow(s: { startsAt: Date; durationMinutes: number }) {
+  const opens = new Date(s.startsAt.getTime() - JOIN_OPENS_MINUTES * 60_000);
+  const closes = new Date(s.startsAt.getTime() + (s.durationMinutes + JOIN_GRACE_MINUTES) * 60_000);
+  return { opens, closes };
+}
+
+/** What the other participant sees. Respects the mentee's anonymity settings. */
+export function videoDisplayName(user: { name: string; settings: unknown }, role: "mentor" | "mentee"): string {
+  if (role === "mentor") return user.name;
+  const general = ((user.settings as any)?.general ?? {}) as { anonymousMode?: boolean; displayNameMode?: string };
+  if (general.anonymousMode || general.displayNameMode === "anonymous") return "Mentee";
+  if (general.displayNameMode === "first-name-only") return user.name.split(/\s+/)[0] || "Mentee";
+  return user.name;
+}
+
+export async function joinSession(sessionId: string, userId: string, now = new Date()): Promise<{ url: string; provider: string; closesAt: Date }> {
+  const provider = getVideoProvider();
+
+  const session = await withRls(SYSTEM, async (tx) => {
+    const s = await loadForParticipant(tx, sessionId, userId);
+    if (s.status !== "BOOKED") throw new BillingError("This session isn't open for joining.", 409);
+    const { opens, closes } = joinWindow(s);
+    if (now < opens) throw new BillingError(`You can join from ${opens.toISOString()} (10 minutes before the start).`, 409);
+    if (now > closes) throw new BillingError("This session's time has passed.", 409);
+    if (userId === s.mentorId) {
+      const profile = await tx.mentorCredentialProfile.findUnique({ where: { userId } });
+      if (profile?.matchingPaused) throw new BillingError("Live sessions are paused on your profile while a review is open.", 403);
+    }
+    if (!s.videoRoomName) {
+      // Conditional claim: if both people join at once, only one room name wins.
+      await tx.liveSession.updateMany({ where: { id: s.id, videoRoomName: null }, data: { videoRoomName: newRoomName(), videoProvider: provider.name } });
+    }
+    return tx.liveSession.findUniqueOrThrow({ where: { id: s.id } });
+  });
+
+  const { opens, closes } = joinWindow(session);
+  const room = { roomName: session.videoRoomName!, notBefore: opens, expiresAt: closes, voiceOnly: session.mode === "VOICE" };
+  const users = await prisma.user.findMany({ where: { id: { in: [session.menteeId, session.mentorId] } }, select: { id: true, name: true, settings: true } });
+  const me = users.find((u) => u.id === userId)!;
+  const isMentor = userId === session.mentorId;
+
+  await provider.ensureRoom(room);
+  const url = await provider.joinUrl(room, { id: userId, displayName: videoDisplayName(me, isMentor ? "mentor" : "mentee"), isHost: isMentor });
+
+  await withRls(SYSTEM, (tx) =>
+    writeAuditLogTx(tx, { userId, action: "BILLING_LIVE_SESSION_JOINED", resource: "LiveSession", resourceId: session.id, metadata: { provider: provider.name, asMentor: isMentor } })
+  );
+  return { url, provider: provider.name, closesAt: closes };
+}
+
+// ── Open slots for booking ────────────────────────────────────────────────────
+
+const SLOT_STEP_MINUTES = 15;
+
+/** Pure: candidate 45-minute starts inside availability, after the lead time, not clashing with bookings. */
+export function computeOpenSlots(input: {
+  windows: AvailabilityWindow[];
+  booked: { startsAt: Date; durationMinutes: number }[];
+  from: Date;
+  days: number;
+  durationMinutes?: number;
+  limit?: number;
+}): Date[] {
+  const duration = input.durationMinutes ?? 45;
+  const earliest = input.from.getTime() + MIN_LEAD_MINUTES * 60_000;
+  const step = SLOT_STEP_MINUTES * 60_000;
+  const start = Math.ceil(earliest / step) * step;
+  const end = input.from.getTime() + input.days * 86_400_000;
+  const out: Date[] = [];
+  for (let t = start; t <= end && out.length < (input.limit ?? 200); t += step) {
+    const at = new Date(t);
+    if (!fitsAvailability(input.windows, at, duration)) continue;
+    const clash = input.booked.some((b) => t < b.startsAt.getTime() + b.durationMinutes * 60_000 && b.startsAt.getTime() < t + duration * 60_000);
+    if (!clash) out.push(at);
+  }
+  return out;
+}
+
+export async function openSlots(viewerId: string, mentorId: string, days = 14): Promise<Date[]> {
+  if (viewerId !== mentorId) {
+    const match = await prisma.match.findFirst({ where: { seekerId: viewerId, mentorId, status: "ACTIVE" } });
+    if (!match) throw new BillingError("You can only book with your current mentor.", 403);
+  }
+  const now = new Date();
+  const [windows, booked] = await withRls(SYSTEM, async (tx) => [
+    await tx.mentorAvailability.findMany({ where: { mentorId } }),
+    await tx.liveSession.findMany({ where: { mentorId, status: "BOOKED", startsAt: { gte: new Date(now.getTime() - 86_400_000) } }, select: { startsAt: true, durationMinutes: true } }),
+  ] as const);
+  return computeOpenSlots({ windows, booked, from: now, days: Math.min(Math.max(days, 1), 30) });
 }

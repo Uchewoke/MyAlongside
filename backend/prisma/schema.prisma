@@ -877,6 +877,9 @@ model LiveSession {
   mode                   LiveSessionMode
   status                 LiveSessionStatus @default(BOOKED)
   meetingUrl             String?
+  /// Video room (VIDEO_PROVIDER). Random name, never derived from ids; created on first join.
+  videoProvider          String?
+  videoRoomName          String?           @unique
   actualMinutes          Int?
   mentorConfirmedAt      DateTime?
   menteeConfirmedAt      DateTime?

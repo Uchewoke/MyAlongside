@@ -174,6 +174,14 @@ router.post("/live/sessions", Permission.role(["SEEKER"]), flag, handle(async (r
   return live.bookSession({ menteeId: req.auth!.sub, mentorId: body.mentorId, startsAt: new Date(body.startsAt), mode: body.mode });
 }));
 
+router.get("/live/slots/:mentorId", Permission.auth(), flag, handle(async (req: AuthRequest) => {
+  const days = parse(z.object({ days: z.coerce.number().int().min(1).max(30).default(14) }), req.query).days;
+  return { slots: await live.openSlots(req.auth!.sub, String(req.params.mentorId), days) };
+}));
+
+/** Personal, short-lived video join link (only the two participants, only inside the join window). */
+router.post("/live/sessions/:id/join", Permission.auth(), flag, handle(async (req: AuthRequest) => live.joinSession(String(req.params.id), req.auth!.sub)));
+
 router.post("/live/sessions/:id/cancel", Permission.auth(), flag, handle(async (req: AuthRequest) => {
   await live.cancelSession(String(req.params.id), req.auth!.sub);
   return { ok: true };

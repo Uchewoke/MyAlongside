@@ -23,13 +23,15 @@ describe.skipIf(!URL_)("settings inside transactions (1-connection pool)", () =>
       rls: await import("../../backend/src/lib/rls"),
       settings: await import("../../backend/src/lib/platform-settings"),
     };
-    await M.rls.withRls(M.rls.SYSTEM, (tx: any) =>
-      tx.platformSetting.upsert({
+    await M.rls.withRls(M.rls.SYSTEM, async (tx: any) => {
+      await tx.platformSetting.upsert({
         where: { key: "monetization" },
         create: { key: "monetization", value: { payouts: { targetPayoutPercentOfNetRevenue: 42 } } },
         update: { value: { payouts: { targetPayoutPercentOfNetRevenue: 42 } } },
-      })
-    );
+      });
+      // Self-contained: don't depend on another test file having set this.
+      await tx.platformSetting.upsert({ where: { key: "flag:pricing_v2" }, create: { key: "flag:pricing_v2", value: true }, update: { value: true } });
+    });
   });
 
   afterAll(async () => {

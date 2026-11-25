@@ -38,7 +38,7 @@ export function SponsorsGifts() {
                 date(r.createdAt),
                 <span key="r" className="whitespace-pre-wrap">{r.reason}</span>,
                 <div key="a" className="flex gap-2">
-                  <Button disabled={busy} onClick={() => void run(() => mApi(`scholarships/${r.id}/approve`, { method: "POST" }), "Approved — a month was granted.")}>Approve</Button>
+                  <Button disabled={busy} onClick={() => void run(async () => { const res = await mApi<{ status: string; reason?: string }>(`scholarships/${r.id}/approve`, { method: "POST" }); if (res.status !== "APPROVED") throw new Error(res.reason ?? "Not approved."); }, "Approved — a month was granted.")}>Approve</Button>
                   <Button tone="light" disabled={busy} onClick={() => void run(() => mApi(`scholarships/${r.id}/deny`, { method: "POST" }), "Denied.")}>Deny</Button>
                 </div>,
               ])}

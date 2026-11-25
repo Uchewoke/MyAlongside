@@ -428,18 +428,34 @@ export async function requestScholarship(userId: string, reason: string): Promis
   });
 }
 
-export async function reviewScholarship(adminId: string, requestId: string, decision: "APPROVED" | "DENIED"): Promise<void> {
-  await withRls(adminCtx(adminId), async (tx) => {
+export async function reviewScholarship(
+  adminId: string,
+  requestId: string,
+  decision: "APPROVED" | "DENIED"
+): Promise<{ status: "APPROVED" | "DENIED"; reason?: string }> {
+  return withRls(adminCtx(adminId), async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('scholarship_pool'))`;
     const req = await tx.scholarshipRequest.findUnique({ where: { id: requestId } });
     if (!req || req.status !== "PENDING") throw new BillingError("Request is not pending.", 409);
-    if (decision === "DENIED") {
+
+    // Same rule as requestScholarship, re-checked at review time: the person
+    // may have subscribed or redeemed a code while the request was waiting.
+    const alreadyCovered = decision === "APPROVED" && (await loadSubscriptions(tx, req.userId)).some((s) => isSubscriptionLive(s, new Date()));
+    if (decision === "DENIED" || alreadyCovered) {
       await tx.scholarshipRequest.update({ where: { id: requestId }, data: { status: "DENIED", reviewedById: adminId, reviewedAt: new Date() } });
-      await writeAuditLogTx(tx, { userId: adminId, action: "BILLING_SCHOLARSHIP_DENIED", resource: "ScholarshipRequest", resourceId: requestId });
-      return;
+      await writeAuditLogTx(tx, {
+        userId: adminId,
+        action: alreadyCovered ? "BILLING_SCHOLARSHIP_CLOSED_ALREADY_COVERED" : "BILLING_SCHOLARSHIP_DENIED",
+        resource: "ScholarshipRequest",
+        resourceId: requestId,
+      });
+      return alreadyCovered
+        ? { status: "DENIED" as const, reason: "This person already has an active plan, so the request was closed without using the pool." }
+        : { status: "DENIED" as const };
     }
     // Admins may approve even if the pool is short (the ledger goes negative and shows it).
     await grantScholarship(tx, requestId, req.userId, adminId, false);
+    return { status: "APPROVED" as const };
   });
 }
 

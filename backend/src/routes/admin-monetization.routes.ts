@@ -94,8 +94,7 @@ router.get("/gifts", admin(), handle(async (req: AuthRequest) => ({ gifts: await
 router.get("/scholarships", admin(), handle(async (req: AuthRequest) => catalog.scholarshipOverview(id(req))));
 router.post("/scholarships/:id/:decision", admin(), handle(async (req: AuthRequest) => {
   const decision = parse(z.enum(["approve", "deny"]), req.params.decision);
-  await reviewScholarship(id(req), param(req, "id"), decision === "approve" ? "APPROVED" : "DENIED");
-  return { ok: true };
+  return reviewScholarship(id(req), param(req, "id"), decision === "approve" ? "APPROVED" : "DENIED");
 }));
 router.post("/pool/adjust", adminStepUp(), handle(async (req: AuthRequest) => {
   const body = parse(z.object({ amountCents: z.number().int(), note: z.string().max(300) }), req.body);

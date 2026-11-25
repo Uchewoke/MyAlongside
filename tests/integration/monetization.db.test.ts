@@ -852,6 +852,28 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
     });
   });
 
+  describe("review2 #7: scholarship approval for someone already paying", () => {
+    it("closes the request instead of granting a second seat or spending the pool", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const seeker = await user("SEEKER");
+      const p = await price("c599schol", "COMPANION", 599);
+      const req = await withRls(SYSTEM, (tx: any) => tx.scholarshipRequest.create({ data: { userId: seeker.id, reason: "Recently lost my job and money is tight" } }));
+      // While the request waits, they subscribe.
+      await withRls(SYSTEM, (tx: any) => tx.subscription.create({ data: { userId: seeker.id, planId: p.planId, status: "ACTIVE", source: "STRIPE", currentPeriodStart: new Date(), currentPeriodEnd: new Date(Date.now() + 1e9) } }));
+
+      const result = await M.billing.reviewScholarship("adminA", req.id, "APPROVED");
+      expect(result.status).toBe("DENIED");
+      expect(result.reason).toMatch(/already has an active plan/);
+      const after = await withRls(SYSTEM, async (tx: any) => ({
+        request: await tx.scholarshipRequest.findUnique({ where: { id: req.id } }),
+        seats: await tx.subscription.count({ where: { userId: seeker.id, source: "SCHOLARSHIP" } }),
+        grants: await tx.scholarshipPoolEntry.count({ where: { scholarshipRequestId: req.id } }),
+      }));
+      expect(after).toMatchObject({ seats: 0, grants: 0 });
+      expect(after.request.status).toBe("DENIED");
+    });
+  });
+
   // ── Credential expiry ───────────────────────────────────────────────────────
 
   describe("credential expiry", () => {

@@ -822,6 +822,36 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
     });
   });
 
+  describe("review2 #5: quality-bonus share on refunds", () => {
+    it("follows the bonus's hold, and includes retention bonuses", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const mentor = await user("MENTOR");
+      const seeker = await user("SEEKER");
+      const p = await price("c599bonus", "COMPANION", 599);
+      const bonusRelease = new Date(Date.now() + 20 * 86_400_000);
+      const { bonus } = await withRls(SYSTEM, async (tx: any) => {
+        const sub = await tx.subscription.create({ data: { userId: seeker.id, planId: p.planId, status: "ACTIVE", source: "STRIPE", currentPeriodStart: new Date(), currentPeriodEnd: new Date(Date.now() + 1e9) } });
+        const pay = await tx.subscriptionPayment.create({ data: { subscriptionId: sub.id, userId: seeker.id, stripeChargeId: id("ch_bonus"), amountCents: 599, periodStart: new Date(), periodEnd: new Date(Date.now() + 1e9) } });
+        const common = { mentorId: mentor.id, periodMonth: "2026-06", status: "PENDING", availableAt: bonusRelease, paymentId: pay.id };
+        await tx.earningEvent.create({ data: { ...common, type: "COMPANION_ACTIVE", amountCents: 250, idempotencyKey: id("bonus_base") } });
+        await tx.earningEvent.create({ data: { ...common, type: "RETENTION_BONUS", amountCents: 500, idempotencyKey: id("bonus_ret") } });
+        const b = await tx.earningEvent.create({ data: { mentorId: mentor.id, periodMonth: "2026-06", status: "PENDING", availableAt: bonusRelease, type: "QUALITY_BONUS", amountCents: 75, idempotencyKey: id("bonus_q") } });
+        return { bonus: b };
+      });
+
+      await M.webhooks.processStripeEvent({ id: id("evt_refund_bonus"), type: "charge.refunded", data: { object: { id: id("ch_bonus"), refunded: true, amount_refunded: 599, payment_intent: null, invoice: null } } });
+
+      const cuts = await withRls(SYSTEM, (tx: any) => tx.earningEvent.findMany({ where: { mentorId: mentor.id, type: "CLAWBACK", reversesEventId: bonus.id }, orderBy: { amountCents: "asc" } }));
+      // 10% of the $5 retention bonus AND 10% of the $2.50 base.
+      expect(cuts.map((c: any) => c.amountCents)).toEqual([-50, -25]);
+      // Held until the bonus itself releases — not deducted from today's payout.
+      for (const c of cuts) {
+        expect(c.status).toBe("PENDING");
+        expect(c.availableAt.getTime()).toBe(bonusRelease.getTime());
+      }
+    });
+  });
+
   // ── Credential expiry ───────────────────────────────────────────────────────
 
   describe("credential expiry", () => {

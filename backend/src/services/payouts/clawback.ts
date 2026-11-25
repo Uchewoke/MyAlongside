@@ -73,9 +73,15 @@ export async function clawbackForPayment(tx: Tx, paymentId: string, reason: stri
     const bonus = await tx.earningEvent.findFirst({
       where: { mentorId: ev.mentorId, periodMonth: ev.periodMonth, type: "QUALITY_BONUS", status: { not: "REVERSED" } },
     });
-    if (bonus && ev.type !== "RETENTION_BONUS") {
+    // Retention bonuses count toward the quality-bonus base (finalizeMonth), so
+    // reversing one also reduces the bonus share.
+    if (bonus) {
       const cut = Math.round((ev.amountCents * qualityBonusPercent) / 100);
       if (cut > 0) {
+        // Follow the bonus's own timing: while the bonus is still on hold, the
+        // cut is held to the same date so they release together and net out —
+        // never deduct today for a bonus that hasn't been paid yet.
+        const held = bonus.status === "PENDING";
         await tx.earningEvent.upsert({
           where: { idempotencyKey: `clawback-bonus:${ev.id}` },
           update: {},
@@ -83,11 +89,11 @@ export async function clawbackForPayment(tx: Tx, paymentId: string, reason: stri
             mentorId: ev.mentorId,
             type: "CLAWBACK",
             amountCents: -cut,
-            status: "AVAILABLE",
+            status: held ? "PENDING" : "AVAILABLE",
             periodMonth: ev.periodMonth,
             reversesEventId: bonus.id,
             idempotencyKey: `clawback-bonus:${ev.id}`,
-            availableAt: now,
+            availableAt: held ? bonus.availableAt : now,
             reason: `${reason} (quality bonus share)`,
           },
         });

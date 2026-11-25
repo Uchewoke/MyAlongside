@@ -80,6 +80,8 @@ Everything sits behind three flags, all **off** by default: `pricing_v2`, `crede
 3. [ ] `mentor_payouts`: once you have Level 2+ mentors and paid mentees. The first payout batch appears on the 5th. Earnings are held 30 days, so month M's per-mentee pay lands around the 5th of M+2.
 
 ### Stripe test-mode end-to-end (manual, before live)
+The full step-by-step run (exact commands, test cards, staging shortcuts and a results table) is in [STAGING-TESTS.md](STAGING-TESTS.md). The bullets below are the short version.
+
 Not run in this session: there were no Stripe test credentials. Use `stripe listen --forward-to localhost:4000/api/stripe/webhook` and test cards.
 - [ ] Subscribe at $3.99, $5.99 and $9.99. Check the $9.99 invoice adds a $4.00 `PRICE_SURPLUS` row to the pool.
 - [ ] Yearly Companion, Guide, and the Journey Pass (no renewal; the day-80 email comes from the nightly job).

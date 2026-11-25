@@ -822,13 +822,15 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
       const { withRls, SYSTEM } = M.rls;
       const mentor = await user("MENTOR");
       const evt = { eventId: id("e_fast"), reportId: id("rpt_fast"), candidateId: id("cand_fast"), result: "CLEAR" as const };
+      // Consent recorded and invite sent; the post-invite update (vendor ids) hasn't committed.
+      const check = await withRls(SYSTEM, (tx: any) => tx.backgroundCheck.create({ data: { userId: mentor.id, provider: "mock", status: "CONSENT_PENDING" } }));
 
       // Vendor answers before our post-invite update commits.
       await expect(M.cred.applyBackgroundResult(evt)).rejects.toMatchObject({ status: 503 });
       expect(await withRls(SYSTEM, (tx: any) => tx.processedWebhookEvent.findUnique({ where: { id: `bg:${evt.eventId}` } }))).toBeNull();
 
       // The post-invite update commits; the vendor retries the same event.
-      const check = await withRls(SYSTEM, (tx: any) => tx.backgroundCheck.create({ data: { userId: mentor.id, provider: "mock", status: "PENDING", vendorReportId: evt.reportId, vendorCandidateId: evt.candidateId } }));
+      await withRls(SYSTEM, (tx: any) => tx.backgroundCheck.update({ where: { id: check.id }, data: { status: "PENDING", vendorReportId: evt.reportId, vendorCandidateId: evt.candidateId } }));
       expect(await M.cred.applyBackgroundResult(evt)).toBe("processed");
       expect((await withRls(SYSTEM, (tx: any) => tx.backgroundCheck.findUnique({ where: { id: check.id } }))).status).toBe("CLEAR");
       expect(await M.cred.applyBackgroundResult(evt)).toBe("duplicate");
@@ -1014,6 +1016,19 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
       await quality.adminUpdateIncident("adminA", quiet.id, "UNSUBSTANTIATED");
       await quality.adminUpdateIncident("adminA", quiet.id, "UNDER_REVIEW");
       expect(await paused()).toBe(false);
+    });
+  });
+
+  describe("review3 #7: background results that will never match", () => {
+    it("are recorded as ignored instead of failing forever when no invite is in flight", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      // No CONSENT_PENDING invite in flight (finish any left by other tests).
+      await withRls(SYSTEM, (tx: any) => tx.backgroundCheck.updateMany({ where: { status: "CONSENT_PENDING", vendorCandidateId: null }, data: { status: "CANCELED" } }));
+      const evt = { eventId: id("e_stray"), reportId: id("rpt_other_env"), candidateId: id("cand_other_env"), result: "CLEAR" as const };
+      expect(await M.cred.applyBackgroundResult(evt)).toBe("ignored");
+      expect(await M.cred.applyBackgroundResult(evt)).toBe("duplicate"); // redelivery: 200, not another failure
+      const audit = await M.prisma.auditLog.findFirst({ where: { action: "CREDENTIAL_BG_UNMATCHED_EVENT", metadata: { path: ["vendorReportId"], equals: evt.reportId } } });
+      expect(audit).not.toBeNull();
     });
   });
 

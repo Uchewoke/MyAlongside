@@ -261,6 +261,8 @@ export async function consentToBackgroundCheck(userId: string, input: { signedNa
 
 /** Background-check states in which the vendor (not a person) still owns the outcome. */
 const VENDOR_UPDATABLE = new Set(["CONSENT_PENDING", "PENDING"]);
+/** How long after an invite we keep asking the vendor to retry an unmatched result. */
+const BG_INVITE_IN_FLIGHT_MS = 60 * 60_000;
 
 export async function applyBackgroundResult(evt: BackgroundWebhookEvent): Promise<"processed" | "duplicate" | "ignored"> {
   return withRls(SYSTEM, async (tx) => {
@@ -269,10 +271,24 @@ export async function applyBackgroundResult(evt: BackgroundWebhookEvent): Promis
     const check =
       (await tx.backgroundCheck.findUnique({ where: { vendorReportId: evt.reportId } })) ??
       (evt.candidateId ? await tx.backgroundCheck.findFirst({ where: { vendorCandidateId: evt.candidateId }, orderBy: { createdAt: "desc" } }) : null);
-    // No matching check yet: the vendor can answer before our post-invite update
-    // (which stores its ids) commits. Don't record the event — fail so the
-    // vendor retries; marking it processed here would lose the result forever.
-    if (!check) throw new CredentialError(`No background check matches report ${evt.reportId} yet; retry.`, 503);
+    if (!check) {
+      // The vendor can answer before our post-invite update (which stores its
+      // ids) commits. While such an invite is in flight, fail so the vendor
+      // retries. Otherwise the event will never match (e.g. a vendor account
+      // shared with another environment): record it as ignored instead of
+      // failing forever, which can get the whole webhook endpoint disabled.
+      const inviteInFlight = await tx.backgroundCheck.count({
+        where: { status: "CONSENT_PENDING", vendorCandidateId: null, createdAt: { gte: new Date(Date.now() - BG_INVITE_IN_FLIGHT_MS) } },
+      });
+      if (inviteInFlight > 0) throw new CredentialError(`No background check matches report ${evt.reportId} yet; retry.`, 503);
+      await tx.processedWebhookEvent.create({ data: { id: `bg:${evt.eventId}`, provider: "background", type: evt.result } });
+      await writeAuditLogTx(tx, {
+        action: "CREDENTIAL_BG_UNMATCHED_EVENT",
+        resource: "BackgroundCheck",
+        metadata: { vendorReportId: evt.reportId, vendorCandidateId: evt.candidateId ?? null, vendorResult: evt.result },
+      });
+      return "ignored";
+    }
     await tx.processedWebhookEvent.create({ data: { id: `bg:${evt.eventId}`, provider: "background", type: evt.result } });
     // Vendor results only move a check forward while it's still waiting on the
     // vendor. Once a person owns it (CONSIDER review, FCRA adverse-action steps,

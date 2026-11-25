@@ -874,6 +874,41 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
     });
   });
 
+  describe("review2 #8: triage doesn't create pauses the report didn't justify", () => {
+    it("UNDER_REVIEW leaves the pause alone; resolution only keeps pauses that were justified", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const quality = await import("../../backend/src/services/credentialing/quality.service");
+      const mentor = await user("MENTOR");
+      const paused = async () => (await withRls(SYSTEM, (tx: any) => tx.mentorCredentialProfile.findUnique({ where: { userId: mentor.id } })))?.matchingPaused ?? false;
+      const mk = async (contacted: boolean) => {
+        const mentee = await user("SEEKER");
+        const m = await M.prisma.match.create({ data: { seekerId: mentee.id, mentorId: mentor.id, status: "ACTIVE", conversation: { create: {} } }, include: { conversation: true } });
+        if (contacted) await M.prisma.message.create({ data: { conversationId: m.conversation.id, senderId: mentor.id, content: "hi" } });
+        return quality.reportIncident(mentee.id, { mentorId: mentor.id, matchId: m.id, category: "other", description: "something to look at" });
+      };
+
+      // The review's scenario: no contact → no auto-pause → triage must not pause.
+      const quiet = await mk(false);
+      expect(quiet.autoPaused).toBe(false);
+      await quality.adminUpdateIncident("adminA", quiet.id, "UNDER_REVIEW");
+      expect(await paused()).toBe(false);
+      await quality.adminUpdateIncident("adminA", quiet.id, "UNSUBSTANTIATED");
+      expect(await paused()).toBe(false);
+
+      // A justified report pauses, stays paused through triage, and lifts when cleared.
+      const real = await mk(true);
+      expect(await paused()).toBe(true);
+      await quality.adminUpdateIncident("adminA", real.id, "UNDER_REVIEW");
+      expect(await paused()).toBe(true);
+      // Resolving an unrelated, non-pausing report doesn't lift it while the real one is open.
+      const other = await mk(false);
+      await quality.adminUpdateIncident("adminA", other.id, "UNSUBSTANTIATED");
+      expect(await paused()).toBe(true);
+      await quality.adminUpdateIncident("adminA", real.id, "UNSUBSTANTIATED");
+      expect(await paused()).toBe(false);
+    });
+  });
+
   // ── Credential expiry ───────────────────────────────────────────────────────
 
   describe("credential expiry", () => {

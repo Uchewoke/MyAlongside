@@ -1070,6 +1070,9 @@ model SafetyIncident {
   category    String
   description String
   status      IncidentStatus @default(REPORTED)
+  /// Whether this report justifies pausing the mentor (the mentor had contacted
+  /// the reporter). Reports that don't pause stay that way through triage.
+  pausesMentor Boolean       @default(false)
   triageNotes String?
   reviewerId  String?
   resolvedAt  DateTime?

@@ -99,7 +99,7 @@ export async function reportIncident(reporterId: string, input: { mentorId: stri
       throw new CredentialError("You've sent several reports today. If someone is in danger, use Escalate or call 911.", 429);
     }
     const i = await tx.safetyIncident.create({
-      data: { mentorId: input.mentorId, reporterId, matchId: input.matchId, category: input.category, description: input.description.slice(0, 4000) },
+      data: { mentorId: input.mentorId, reporterId, matchId: input.matchId, category: input.category, description: input.description.slice(0, 4000), pausesMentor: mentorHasContacted },
     });
     if (mentorHasContacted) await setPause(tx, input.mentorId, true);
     await writeAuditLogTx(tx, {
@@ -128,20 +128,27 @@ export async function adminUpdateIncident(adminId: string, incidentId: string, s
       where: { id: i.id },
       data: { status, triageNotes: notes?.slice(0, 4000) ?? i.triageNotes, reviewerId: adminId, resolvedAt: resolved ? new Date() : null },
     });
-    // Reinstate only when nothing is open and nothing was substantiated.
-    const [open, substantiated] = await Promise.all([
-      tx.safetyIncident.count({ where: { mentorId: i.mentorId, status: { in: ["REPORTED", "UNDER_REVIEW"] } } }),
-      tx.safetyIncident.count({ where: { mentorId: i.mentorId, status: "SUBSTANTIATED" } }),
-    ]);
-    const reinstate = open === 0 && substantiated === 0;
-    await setPause(tx, i.mentorId, !reinstate);
+    // Triage (UNDER_REVIEW) never changes the pause: a report that was filed
+    // without an automatic pause must not start one just because someone
+    // looked at it. Only resolving an incident re-evaluates the pause, and the
+    // mentor stays paused only for a substantiated incident or another open
+    // report that itself justified a pause.
+    let mentorPaused: boolean | undefined;
+    if (resolved) {
+      const [openPausing, substantiated] = await Promise.all([
+        tx.safetyIncident.count({ where: { mentorId: i.mentorId, status: { in: ["REPORTED", "UNDER_REVIEW"] }, pausesMentor: true } }),
+        tx.safetyIncident.count({ where: { mentorId: i.mentorId, status: "SUBSTANTIATED" } }),
+      ]);
+      mentorPaused = openPausing > 0 || substantiated > 0;
+      await setPause(tx, i.mentorId, mentorPaused);
+    }
     await writeAuditLogTx(tx, {
       userId: adminId,
-      action: reinstate ? "SAFETY_MENTOR_REINSTATED" : `SAFETY_INCIDENT_${status}`,
+      action: mentorPaused === false ? "SAFETY_MENTOR_REINSTATED" : `SAFETY_INCIDENT_${status}`,
       resource: "SafetyIncident",
       resourceId: i.id,
       beforeState: { status: i.status },
-      afterState: { status, mentorPaused: !reinstate },
+      afterState: { status, ...(mentorPaused === undefined ? {} : { mentorPaused }) },
     });
   });
 }

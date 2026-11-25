@@ -148,6 +148,9 @@ export async function cancelSession(sessionId: string, userId: string) {
     const s = await loadForParticipant(tx, sessionId, userId);
     if (s.status !== "BOOKED") throw new BillingError("Only booked sessions can be canceled.", 409);
     const now = new Date();
+    // After the start time a session can only be confirmed, reported as a
+    // no-show, or disputed — cancelling would silently skip the mentor's pay.
+    if (s.startsAt <= now) throw new BillingError("This session has already started. Confirm it, report a no-show, or dispute it instead.", 409);
     await tx.liveSession.update({ where: { id: s.id }, data: { status: "CANCELED", canceledAt: now, canceledById: userId } });
     const late = s.startsAt.getTime() - now.getTime() < CANCEL_FREE_HOURS * 3_600_000;
     const byMentor = userId === s.mentorId;
@@ -160,6 +163,9 @@ export async function reportNoShow(sessionId: string, reporterId: string) {
   return withRls(SYSTEM, async (tx) => {
     const s = await loadForParticipant(tx, sessionId, reporterId);
     if (s.status !== "BOOKED" || s.startsAt > new Date()) throw new BillingError("No-shows can be reported after the start time.", 409);
+    // Once the mentor has confirmed the session happened, a disagreement is a
+    // dispute (reviewed by a person), not a no-show that cancels their pay.
+    if (s.mentorConfirmedAt) throw new BillingError("Your mentor has confirmed this session. If it didn't happen, please dispute it instead.", 409);
     const mentorReported = reporterId === s.mentorId;
     await tx.liveSession.update({ where: { id: s.id }, data: { status: mentorReported ? "NO_SHOW_MENTEE" : "NO_SHOW_MENTOR" } });
     if (!mentorReported) await refundAllowance(tx, s);

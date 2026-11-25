@@ -750,6 +750,30 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
     });
   });
 
+  // ── Second review round ─────────────────────────────────────────────────────
+
+  describe("review2 #1: sessions that already happened", () => {
+    it("can't be canceled or turned into a no-show after the mentor confirmed; dispute still works", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const live = await import("../../backend/src/services/billing/live-sessions.service");
+      const mentor = await user("MENTOR");
+      const mentee = await user("SEEKER");
+      const gp = await price("g1999late", "GUIDE", 1999);
+      const s = await withRls(SYSTEM, async (tx: any) => {
+        const sub = await tx.subscription.create({ data: { userId: mentee.id, planId: gp.planId, status: "ACTIVE", source: "STRIPE", currentPeriodStart: new Date(), currentPeriodEnd: new Date(Date.now() + 2e9), liveSessionsUsed: 1 } });
+        return tx.liveSession.create({
+          data: { menteeId: mentee.id, mentorId: mentor.id, subscriptionId: sub.id, startsAt: new Date(Date.now() - 2 * 3_600_000), mode: "VIDEO", mentorConfirmedAt: new Date(), actualMinutes: 45, autoConfirmAt: new Date(Date.now() + 40 * 3_600_000) },
+        });
+      });
+      await expect(live.cancelSession(s.id, mentee.id)).rejects.toMatchObject({ status: 409 });
+      await expect(live.reportNoShow(s.id, mentee.id)).rejects.toMatchObject({ status: 409 });
+      const still = await withRls(SYSTEM, (tx: any) => tx.liveSession.findUnique({ where: { id: s.id } }));
+      expect(still.status).toBe("BOOKED");
+      await live.disputeSession(s.id, mentee.id, "It didn't actually happen");
+      expect((await withRls(SYSTEM, (tx: any) => tx.liveSession.findUnique({ where: { id: s.id } }))).status).toBe("DISPUTED");
+    });
+  });
+
   // ── Credential expiry ───────────────────────────────────────────────────────
 
   describe("credential expiry", () => {

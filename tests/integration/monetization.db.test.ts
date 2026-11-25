@@ -644,6 +644,38 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
     });
   });
 
+  describe("review #7: simultaneous bookings", () => {
+    it("two mentees booking the same slot at the same moment: exactly one wins", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const live = await import("../../backend/src/services/billing/live-sessions.service");
+      const mentor = await user("MENTOR");
+      const gp = await price("g1999race", "GUIDE", 1999);
+      await withRls(SYSTEM, async (tx: any) => {
+        await tx.mentorCredentialProfile.create({ data: { userId: mentor.id, level: 3 } });
+        for (let d = 0; d < 7; d++) await tx.mentorAvailability.create({ data: { mentorId: mentor.id, weekday: d, startMinute: 0, endMinute: 1440, timezone: "UTC" } });
+      });
+      const mentees = [];
+      for (let i = 0; i < 2; i++) {
+        const s = await user("SEEKER");
+        await withRls(SYSTEM, (tx: any) => tx.subscription.create({ data: { userId: s.id, planId: gp.planId, status: "ACTIVE", source: "STRIPE", currentPeriodStart: new Date(), currentPeriodEnd: new Date(Date.now() + 2e9) } }));
+        await M.prisma.match.create({ data: { seekerId: s.id, mentorId: mentor.id, status: "ACTIVE", activatedAt: new Date() } });
+        mentees.push(s);
+      }
+      // Several rounds to make the race reliable: tomorrow 10:00, 11:00, … UTC.
+      const base = new Date();
+      base.setUTCDate(base.getUTCDate() + 1);
+      base.setUTCHours(10, 0, 0, 0);
+      for (let round = 0; round < 2; round++) {
+        const startsAt = new Date(base.getTime() + round * 3_600_000);
+        const results = await Promise.allSettled(mentees.map((m) => live.bookSession({ menteeId: m.id, mentorId: mentor.id, startsAt, mode: "VIDEO" })));
+        expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+        expect((results.find((r) => r.status === "rejected") as PromiseRejectedResult).reason).toMatchObject({ status: 409 });
+      }
+      const booked = await withRls(SYSTEM, (tx: any) => tx.liveSession.count({ where: { mentorId: mentor.id, status: "BOOKED" } }));
+      expect(booked).toBe(2);
+    });
+  });
+
   // ── Credential expiry ───────────────────────────────────────────────────────
 
   describe("credential expiry", () => {

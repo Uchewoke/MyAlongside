@@ -94,6 +94,9 @@ export async function bookSession(input: { menteeId: string; mentorId: string; s
   const duration = 45;
 
   return withRls(SYSTEM, async (tx) => {
+    // Serialize bookings per mentor: without this, two simultaneous bookings
+    // both pass the clash check below (READ COMMITTED) and double-book the slot.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`booking:${input.mentorId}`}))`;
     if (credentialing) {
       const profile = await tx.mentorCredentialProfile.findUnique({ where: { userId: input.mentorId } });
       if (!profile || profile.level < 3 || profile.matchingPaused || profile.recertPaused) throw new BillingError("This mentor can't host live sessions right now.", 403);

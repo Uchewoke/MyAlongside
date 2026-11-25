@@ -266,11 +266,14 @@ export async function applyBackgroundResult(evt: BackgroundWebhookEvent): Promis
   return withRls(SYSTEM, async (tx) => {
     const seen = await tx.processedWebhookEvent.findUnique({ where: { id: `bg:${evt.eventId}` } });
     if (seen) return "duplicate";
-    await tx.processedWebhookEvent.create({ data: { id: `bg:${evt.eventId}`, provider: "background", type: evt.result } });
     const check =
       (await tx.backgroundCheck.findUnique({ where: { vendorReportId: evt.reportId } })) ??
       (evt.candidateId ? await tx.backgroundCheck.findFirst({ where: { vendorCandidateId: evt.candidateId }, orderBy: { createdAt: "desc" } }) : null);
-    if (!check) return "ignored";
+    // No matching check yet: the vendor can answer before our post-invite update
+    // (which stores its ids) commits. Don't record the event — fail so the
+    // vendor retries; marking it processed here would lose the result forever.
+    if (!check) throw new CredentialError(`No background check matches report ${evt.reportId} yet; retry.`, 503);
+    await tx.processedWebhookEvent.create({ data: { id: `bg:${evt.eventId}`, provider: "background", type: evt.result } });
     // Vendor results only move a check forward while it's still waiting on the
     // vendor. Once a person owns it (CONSIDER review, FCRA adverse-action steps,
     // or cleared after review), a late or re-sent vendor event must not undo

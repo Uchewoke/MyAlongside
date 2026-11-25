@@ -804,6 +804,24 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
     });
   });
 
+  describe("review2 #4: a background result that arrives before the check is saved", () => {
+    it("isn't recorded, so the vendor's retry is applied instead of discarded as a duplicate", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const mentor = await user("MENTOR");
+      const evt = { eventId: id("e_fast"), reportId: id("rpt_fast"), candidateId: id("cand_fast"), result: "CLEAR" as const };
+
+      // Vendor answers before our post-invite update commits.
+      await expect(M.cred.applyBackgroundResult(evt)).rejects.toMatchObject({ status: 503 });
+      expect(await withRls(SYSTEM, (tx: any) => tx.processedWebhookEvent.findUnique({ where: { id: `bg:${evt.eventId}` } }))).toBeNull();
+
+      // The post-invite update commits; the vendor retries the same event.
+      const check = await withRls(SYSTEM, (tx: any) => tx.backgroundCheck.create({ data: { userId: mentor.id, provider: "mock", status: "PENDING", vendorReportId: evt.reportId, vendorCandidateId: evt.candidateId } }));
+      expect(await M.cred.applyBackgroundResult(evt)).toBe("processed");
+      expect((await withRls(SYSTEM, (tx: any) => tx.backgroundCheck.findUnique({ where: { id: check.id } }))).status).toBe("CLEAR");
+      expect(await M.cred.applyBackgroundResult(evt)).toBe("duplicate");
+    });
+  });
+
   // ── Credential expiry ───────────────────────────────────────────────────────
 
   describe("credential expiry", () => {

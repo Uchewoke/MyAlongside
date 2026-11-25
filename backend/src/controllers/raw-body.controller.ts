@@ -33,35 +33,45 @@ export async function uploadCredentialDocumentRaw(req: AuthRequest, res: Respons
 
 /** GET /api/files/:token — serves a private document for a valid, unexpired signed token. */
 export async function serveSignedFile(req: Request, res: Response): Promise<void> {
-  const key = verifyFileToken(String(req.params.token));
-  if (!key) {
-    res.status(403).json({ error: "This link has expired." });
-    return;
+  // Everything inside try: a missing FILE_URL_SIGNING_KEY or a storage outage
+  // must become an error response, never an unhandled rejection (which would
+  // exit the whole API process under Express 4).
+  try {
+    const key = verifyFileToken(String(req.params.token));
+    if (!key) {
+      res.status(403).json({ error: "This link has expired." });
+      return;
+    }
+    const file = await getDocumentStorage().get(key);
+    if (!file) {
+      res.status(404).json({ error: "Not found." });
+      return;
+    }
+    res.setHeader("Content-Type", file.contentType);
+    res.setHeader("Content-Disposition", "attachment");
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.send(file.body);
+  } catch (err) {
+    console.error("[files] failed to serve document:", (err as Error).message);
+    if (!res.headersSent) res.status(503).json({ error: "Documents are unavailable right now." });
   }
-  const file = await getDocumentStorage().get(key);
-  if (!file) {
-    res.status(404).json({ error: "Not found." });
-    return;
-  }
-  res.setHeader("Content-Type", file.contentType);
-  res.setHeader("Content-Disposition", "attachment");
-  res.setHeader("Cache-Control", "no-store");
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.send(file.body);
 }
 
 /** POST /api/credentialing/webhooks/background — vendor-signed. */
 export async function backgroundCheckWebhook(req: Request, res: Response): Promise<void> {
-  const evt = getBackgroundCheckProvider().parseWebhook(req.body as Buffer, req.headers);
-  if (!evt) {
-    res.status(400).json({ error: "Invalid signature or event." });
-    return;
-  }
+  // Provider lookup is inside try: an unconfigured provider in production
+  // throws, and that must not crash the process (this route is public).
   try {
+    const evt = getBackgroundCheckProvider().parseWebhook(req.body as Buffer, req.headers);
+    if (!evt) {
+      res.status(400).json({ error: "Invalid signature or event." });
+      return;
+    }
     const outcome = await applyBackgroundResult(evt);
     res.json({ received: true, outcome });
   } catch (err) {
-    console.error("[background] webhook failed:", err);
-    res.status(500).json({ error: "Failed to process webhook." });
+    console.error("[background] webhook failed:", (err as Error).message);
+    if (!res.headersSent) res.status(503).json({ error: "Failed to process webhook." });
   }
 }

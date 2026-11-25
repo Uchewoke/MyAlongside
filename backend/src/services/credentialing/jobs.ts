@@ -10,6 +10,7 @@ import { FRONTEND_URL } from "../../lib/stripe";
 import { sendNotificationEmail } from "../email.service";
 import { downgradeFromGuide, notifyGuideMenteesOfReassignment } from "./credentialing.service";
 import { estimateMentoringMinutes } from "./ladder";
+import { addMonths } from "../billing/billing.service";
 
 /** Which reminder threshold (e.g. 60/30/7 days) is due now and not yet sent. */
 export function dueReminderThreshold(expiresAt: Date, thresholds: number[], alreadySent: number[], now = new Date()): number | null {
@@ -66,23 +67,22 @@ export async function credentialExpiryJob(now = new Date()) {
 }
 
 /**
+ * Next due date after a renewal: counted from the later of today and the old
+ * due date. Counting from the old date alone would leave a late recertifier
+ * already overdue (or nearly) for the next cycle. Month-end safe: the day is
+ * clamped to the target month's length (Jan 31 + 1 month → Feb 28/29).
+ */
+export function nextRecertDue(previousDue: Date, now: Date, months: number): Date {
+  return addMonths(new Date(Math.max(previousDue.getTime(), now.getTime())), months);
+}
+
+/**
  * Annual recertification: when recertDueAt passes, the mentor must re-pass
  * the core modules (refresher) and clear a background re-check. Until then
  * matching is paused via recertPaused (separate from incident pauses, so
  * resolving an incident can't lift it and recertifying always does).
  * A completion/check newer than 12 months satisfies it.
  */
-/**
- * Next due date after a renewal: counted from the later of today and the old
- * due date. Counting from the old date alone would leave a late recertifier
- * already overdue (or nearly) for the next cycle.
- */
-export function nextRecertDue(previousDue: Date, now: Date, months: number): Date {
-  const next = new Date(Math.max(previousDue.getTime(), now.getTime()));
-  next.setUTCMonth(next.getUTCMonth() + months);
-  return next;
-}
-
 export async function recertificationJob(now = new Date()) {
   const config = await getMonetizationConfig();
   const windowStart = new Date(now.getTime() - config.credentialing.recertificationMonths * 30.44 * 86_400_000);

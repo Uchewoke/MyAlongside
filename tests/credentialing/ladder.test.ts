@@ -168,3 +168,12 @@ describe("recertification renewal date (review 2 #10)", () => {
     expect(nextRecertDue(new Date("2026-12-01T00:00:00Z"), new Date("2026-11-20T00:00:00Z"), 12).toISOString()).toBe("2027-12-01T00:00:00.000Z");
   });
 });
+
+describe("recertification renewal date is month-end safe (review 3 #10)", () => {
+  it("clamps to the end of a shorter target month instead of overflowing", async () => {
+    const { nextRecertDue } = await import("../../backend/src/services/credentialing/jobs");
+    // Late recertifier processed on Jan 31 with a 1-month cycle: Feb 28, not Mar 3.
+    expect(nextRecertDue(new Date("2025-06-01T00:00:00Z"), new Date("2027-01-31T00:00:00Z"), 1).toISOString()).toBe("2027-02-28T00:00:00.000Z");
+    expect(nextRecertDue(new Date("2025-06-01T00:00:00Z"), new Date("2028-01-31T00:00:00Z"), 1).toISOString()).toBe("2028-02-29T00:00:00.000Z");
+  });
+});

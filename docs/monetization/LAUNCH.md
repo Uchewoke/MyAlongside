@@ -35,6 +35,7 @@ Everything sits behind three flags, all **off** by default: `pricing_v2`, `crede
 | `VIDEO_PROVIDER` | `daily` (recommended) or `jaas` (8x8 Jitsi as a Service). `mock` (public meet.jit.si) is dev-only and refused in production. |
 | `DAILY_API_KEY`, `DAILY_DOMAIN` | For `daily`. Rooms are private, max 2 people, expire after the session; each person gets their own token. |
 | `JAAS_APP_ID`, `JAAS_KEY_ID`, `JAAS_PRIVATE_KEY` | For `jaas`. Upload the matching public key in the JaaS console. |
+| `NEXT_PUBLIC_VIDEO_ORIGINS` (web build) | The provider origin the browser may frame and give camera/mic, e.g. `https://myalongside.daily.co` or `https://8x8.vc`. Defaults to public Jitsi (dev only). |
 | `SAFETY_NOTIFY_TO` | Recipients for incident and crisis escalation emails (falls back to `NOTIFY_TO`). |
 | `FEATURE_PRICING_V2` / `FEATURE_CREDENTIALING_V2` / `FEATURE_MENTOR_PAYOUTS` | Optional env defaults. Admin console toggles win. |
 
@@ -68,8 +69,8 @@ Everything sits behind three flags, all **off** by default: `pricing_v2`, `crede
 
   Then create a **Connect** webhook endpoint for `account.updated` → `/api/stripe/connect-webhook`.
 - [ ] Enable Stripe Connect (Express), Stripe Identity, and the Customer Portal settings for pause and plan switching.
-- [ ] Video: create the Daily (or JaaS) account, set `VIDEO_PROVIDER` and its keys, and confirm in the provider dashboard that recording is disabled on your plan. If you need a BAA, check the provider offers one on your plan.
-- [ ] Update the privacy policy: it currently names Jitsi Meet as peer-to-peer video. Guide sessions will use the provider you choose.
+- [ ] Video (**needed before this deploy, not just before the flags**: chat video calls also use the provider now, and production refuses the public dev fallback): create the Daily (or JaaS) account, set `NEXT_PUBLIC_VIDEO_ORIGINS` for the web build, set `VIDEO_PROVIDER` and its keys, and confirm in the provider dashboard that recording is disabled on your plan. If you need a BAA, check the provider offers one on your plan.
+- [ ] Update the privacy policy: it currently names Jitsi Meet as peer-to-peer video. All video calls (chat and Guide sessions) now use the provider you choose, in private rooms.
 - [ ] Install the systemd timers (see the header of `myalongside-job@.service`).
 
 ### Turn on, in this order

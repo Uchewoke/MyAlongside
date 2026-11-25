@@ -111,3 +111,13 @@ describe("session timing and privacy", () => {
     expect(tooSoon[0]).toBe("2026-12-01T00:00:00.000Z");
   });
 });
+
+describe("chat call rooms", () => {
+  it("reuses a room with time left and refreshes one that's missing or about to expire", async () => {
+    const { roomNeedsRefresh } = await import("../../backend/src/services/video/chat-calls.service");
+    const now = new Date("2026-12-01T18:00:00Z");
+    expect(roomNeedsRefresh(null, now)).toBe(true);
+    expect(roomNeedsRefresh(new Date("2026-12-01T18:10:00Z"), now)).toBe(true); // < 15 min left
+    expect(roomNeedsRefresh(new Date("2026-12-01T19:30:00Z"), now)).toBe(false);
+  });
+});

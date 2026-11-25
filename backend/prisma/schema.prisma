@@ -196,6 +196,11 @@ model Conversation {
   messages           Message[]
   progressSnapshots  ProgressSnapshot[]
 
+  /// Current chat video room (VIDEO_PROVIDER). Random name; short-lived.
+  callRoomName       String?   @unique
+  callRoomProvider   String?
+  callRoomExpiresAt  DateTime?
+
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 }

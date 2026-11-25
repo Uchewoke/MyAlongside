@@ -359,6 +359,61 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
     });
   });
 
+  describe("chat video calls", () => {
+    it("are private to the match, shared by both people, refreshed on expiry, and never exposed by GET", async () => {
+      const calls = await import("../../backend/src/services/video/chat-calls.service");
+      const video = await import("../../backend/src/services/billing/video-provider");
+      const { getConversation } = await import("../../backend/src/controllers/message.controller");
+      const joins: { room: string; who: any; voiceOnly: boolean }[] = [];
+      video.setVideoProviderForTests({
+        name: "jaas",
+        ensureRoom: async () => undefined,
+        joinUrl: async (room: any, who: any) => {
+          joins.push({ room: room.roomName, who, voiceOnly: room.voiceOnly });
+          return `https://8x8.vc/app/${room.roomName}?jwt=${who.id}`;
+        },
+      });
+      const mentor = await user("MENTOR");
+      const seeker = await M.prisma.user.create({ data: { email: `${crypto.randomUUID()}@test.local`, passwordHash: "x", name: "Riley Park", role: "SEEKER", settings: { general: { displayNameMode: "first-name-only" } } } });
+      const stranger = await user("SEEKER");
+      const match = await M.prisma.match.create({ data: { seekerId: seeker.id, mentorId: mentor.id, status: "ACTIVE", conversation: { create: {} } }, include: { conversation: true } });
+      const convId = match.conversation.id;
+
+      await expect(calls.joinChatCall(convId, stranger.id)).rejects.toMatchObject({ status: 404 });
+
+      const [a, b] = await Promise.all([calls.joinChatCall(convId, seeker.id), calls.joinChatCall(convId, mentor.id, { voiceOnly: true })]);
+      expect(new Set(joins.map((j) => j.room)).size).toBe(1);
+      expect(joins[0].room).toMatch(/^ma-[0-9a-f]{32}$/);
+      expect(joins[0].room).not.toContain(convId);
+      expect(joins.find((j) => j.who.id === seeker.id)!.who).toMatchObject({ displayName: "Riley", isHost: false });
+      expect(joins.find((j) => j.who.id === mentor.id)).toMatchObject({ voiceOnly: true, who: { isHost: true } });
+      expect(a.url).not.toBe(b.url);
+
+      // An expiring room is replaced with a new one.
+      await M.prisma.conversation.update({ where: { id: convId }, data: { callRoomExpiresAt: new Date(Date.now() + 60_000) } });
+      await calls.joinChatCall(convId, seeker.id);
+      expect(joins[joins.length - 1].room).not.toBe(joins[0].room);
+
+      // GET /api/messages/:id never returns the room.
+      let body: any;
+      await getConversation(
+        { params: { conversationId: convId }, auth: { sub: seeker.id, role: "SEEKER", jti: "j" } } as any,
+        { status: () => ({ json: () => undefined }), json: (x: any) => { body = x; } } as any
+      );
+      expect(body.id).toBe(convId);
+      expect(body).not.toHaveProperty("callRoomName");
+      expect(JSON.stringify(body)).not.toContain(joins[joins.length - 1].room);
+
+      // Ended matches can't call; with pricing_v2 on, a lapsed trial is paywalled.
+      await M.prisma.match.update({ where: { id: match.id }, data: { status: "COMPLETED" } });
+      await expect(calls.joinChatCall(convId, mentor.id)).rejects.toThrow(/ended/);
+      const lapsed = await user("SEEKER", new Date(Date.now() - 60 * 86_400_000));
+      const m2 = await M.prisma.match.create({ data: { seekerId: lapsed.id, mentorId: mentor.id, status: "ACTIVE", conversation: { create: {} } }, include: { conversation: true } });
+      await expect(calls.joinChatCall(m2.conversation.id, lapsed.id)).rejects.toMatchObject({ status: 402, code: "PAYWALL" });
+      video.setVideoProviderForTests(null);
+    });
+  });
+
   // ── Scholarships & jobs ─────────────────────────────────────────────────────
 
   describe("Pay It Forward scholarships", () => {

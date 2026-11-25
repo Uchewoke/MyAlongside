@@ -35,6 +35,11 @@ const stripe = {
     create: vi.fn(async (args: any) => ({ id: `tr_${run}_${args.metadata.payoutId}` })),
     list: vi.fn(async () => ({ data: [] as any[] })),
   },
+  customers: {
+    // A fresh id per call, like Stripe once an idempotency key has expired.
+    createBalanceTransaction: vi.fn(async () => ({ id: `cbtxn_${crypto.randomUUID()}` })),
+    create: vi.fn(async () => ({ id: `cus_${crypto.randomUUID()}` })),
+  },
 };
 
 let M: any; // lazily-imported modules
@@ -906,6 +911,29 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
       expect(await paused()).toBe(true);
       await quality.adminUpdateIncident("adminA", real.id, "UNSUBSTANTIATED");
       expect(await paused()).toBe(false);
+    });
+  });
+
+  describe("review2 #9: graduate credit", () => {
+    it("is granted once even when two grants race, and a failed attempt can be retried", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const grad = await M.prisma.user.create({ data: { email: `${crypto.randomUUID()}@test.local`, passwordHash: "x", name: "Grad", role: "MENTOR", journeyCompletedAt: new Date(), stripeCustomerId: id(`cus_grad_${crypto.randomUUID()}`) } });
+      const credits = () => withRls(SYSTEM, (tx: any) => tx.accountCredit.count({ where: { userId: grad.id, source: "GRADUATE_CREDIT" } }));
+
+      // The review's scenario: a double-click (or retry) runs two grants at once.
+      stripe.customers.createBalanceTransaction.mockClear();
+      const results = await Promise.all([M.billing.maybeGrantGraduateCredit(grad.id), M.billing.maybeGrantGraduateCredit(grad.id)]);
+      expect(results.filter((r: number | null) => r !== null)).toHaveLength(1);
+      expect(await credits()).toBe(1);
+      expect(stripe.customers.createBalanceTransaction).toHaveBeenCalledTimes(1);
+      expect(await M.billing.maybeGrantGraduateCredit(grad.id)).toBeNull();
+
+      // A Stripe failure releases the claim so a later attempt works.
+      const grad2 = await M.prisma.user.create({ data: { email: `${crypto.randomUUID()}@test.local`, passwordHash: "x", name: "Grad2", role: "MENTOR", journeyCompletedAt: new Date(), stripeCustomerId: id(`cus_grad2_${crypto.randomUUID()}`) } });
+      stripe.customers.createBalanceTransaction.mockRejectedValueOnce(new Error("stripe down"));
+      await expect(M.billing.maybeGrantGraduateCredit(grad2.id)).rejects.toThrow("stripe down");
+      expect((await M.prisma.user.findUnique({ where: { id: grad2.id } })).graduateCreditGrantedAt).toBeNull();
+      expect(await M.billing.maybeGrantGraduateCredit(grad2.id)).toBeGreaterThan(0);
     });
   });
 

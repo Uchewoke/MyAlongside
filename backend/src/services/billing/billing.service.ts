@@ -504,31 +504,43 @@ export async function completeJourney(userId: string): Promise<void> {
  * to their Stripe customer balance. Idempotent.
  */
 export async function maybeGrantGraduateCredit(userId: string): Promise<number | null> {
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { journeyCompletedAt: true, graduateCreditGrantedAt: true, stripeCustomerId: true },
+  // Claim the grant FIRST with a conditional update: of any concurrent or
+  // retried calls, exactly one wins; the rest see count 0 and stop. (Stripe's
+  // idempotency key alone isn't enough: it expires after 24h and doesn't stop
+  // a second AccountCredit row.)
+  const claimedAt = new Date();
+  const claim = await prisma.user.updateMany({
+    where: { id: userId, journeyCompletedAt: { not: null }, graduateCreditGrantedAt: null },
+    data: { graduateCreditGrantedAt: claimedAt },
   });
-  if (!user?.journeyCompletedAt || user.graduateCreditGrantedAt) return null;
-  const config = await getMonetizationConfig();
+  if (claim.count !== 1) return null;
 
-  const lastPaid = await withRls(SYSTEM, (tx) =>
-    tx.subscriptionPayment.findFirst({ where: { userId, status: "PAID", stripeInvoiceId: { not: null } }, orderBy: { paidAt: "desc" } })
-  );
-  const amount = lastPaid?.amountCents ?? config.pricing.graduateCreditCents;
-  const customerId = user.stripeCustomerId ?? (await ensureStripeCustomer(userId));
-  const txn = await getStripe().customers.createBalanceTransaction(
-    customerId,
-    { amount: -amount, currency: config.pricing.currency, description: "Graduate → Mentor credit — thank you for paying it forward" },
-    { idempotencyKey: `graduate-credit-${userId}` }
-  );
-  await withRls(SYSTEM, async (tx) => {
-    await tx.accountCredit.create({
-      data: { userId, amountCents: amount, source: "GRADUATE_CREDIT", reason: lastPaid ? "Last paid month refunded as credit" : "Graduate credit", stripeBalanceTxnId: txn.id },
+  try {
+    const config = await getMonetizationConfig();
+    const user = await prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { stripeCustomerId: true } });
+    const lastPaid = await withRls(SYSTEM, (tx) =>
+      tx.subscriptionPayment.findFirst({ where: { userId, status: "PAID", stripeInvoiceId: { not: null } }, orderBy: { paidAt: "desc" } })
+    );
+    const amount = lastPaid?.amountCents ?? config.pricing.graduateCreditCents;
+    const customerId = user.stripeCustomerId ?? (await ensureStripeCustomer(userId));
+    const txn = await getStripe().customers.createBalanceTransaction(
+      customerId,
+      { amount: -amount, currency: config.pricing.currency, description: "Graduate → Mentor credit — thank you for paying it forward" },
+      { idempotencyKey: `graduate-credit-${userId}` }
+    );
+    await withRls(SYSTEM, async (tx) => {
+      await tx.accountCredit.create({
+        data: { userId, amountCents: amount, source: "GRADUATE_CREDIT", reason: lastPaid ? "Last paid month refunded as credit" : "Graduate credit", stripeBalanceTxnId: txn.id },
+      });
+      await writeAuditLogTx(tx, { userId, action: "BILLING_GRADUATE_CREDIT_GRANTED", resource: "AccountCredit", metadata: { amountCents: amount } });
     });
-    await tx.user.update({ where: { id: userId }, data: { graduateCreditGrantedAt: new Date() } });
-    await writeAuditLogTx(tx, { userId, action: "BILLING_GRADUATE_CREDIT_GRANTED", resource: "AccountCredit", metadata: { amountCents: amount } });
-  });
-  return amount;
+    return amount;
+  } catch (err) {
+    // Nothing was credited (or it will be deduped by the idempotency key on
+    // retry): release our claim so a later attempt can grant it.
+    await prisma.user.updateMany({ where: { id: userId, graduateCreditGrantedAt: claimedAt }, data: { graduateCreditGrantedAt: null } });
+    throw err;
+  }
 }
 
 // ── Mentee-facing billing summary ─────────────────────────────────────────────

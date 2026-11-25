@@ -72,7 +72,8 @@ export async function loadMentorEligibility(mentorIds: string[]): Promise<Map<st
     const guide = mine.filter((m) => guideSeekers.has(m.seekerId)).length;
     out.set(id, {
       level: p?.level ?? 0,
-      matchingPaused: p?.matchingPaused ?? false,
+      // Either an open safety review or overdue recertification blocks matching.
+      matchingPaused: Boolean(p?.matchingPaused || p?.recertPaused),
       activeGuideMentees: guide,
       activeCompanionMentees: mine.length - guide,
     });

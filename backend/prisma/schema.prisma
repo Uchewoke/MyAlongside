@@ -917,6 +917,9 @@ model MentorCredentialProfile {
   recertDueAt          DateTime?
   /// Set automatically while a safety incident is under review.
   matchingPaused       Boolean   @default(false)
+  /// Set by the recertification job while annual recertification is overdue;
+  /// cleared when the mentor recertifies. Independent of incident pauses.
+  recertPaused         Boolean   @default(false)
   payoutsPaused        Boolean   @default(false)
   applicationStatement String?
   createdAt            DateTime  @default(now())

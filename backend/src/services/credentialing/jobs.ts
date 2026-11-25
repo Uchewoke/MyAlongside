@@ -68,7 +68,9 @@ export async function credentialExpiryJob(now = new Date()) {
 /**
  * Annual recertification: when recertDueAt passes, the mentor must re-pass
  * the core modules (refresher) and clear a background re-check. Until then
- * matching is paused. A completion/check newer than 12 months satisfies it.
+ * matching is paused via recertPaused (separate from incident pauses, so
+ * resolving an incident can't lift it and recertifying always does).
+ * A completion/check newer than 12 months satisfies it.
  */
 export async function recertificationJob(now = new Date()) {
   const config = await getMonetizationConfig();
@@ -84,11 +86,11 @@ export async function recertificationJob(now = new Date()) {
       if (fresh >= core.length && bg > 0) {
         const next = new Date(p.recertDueAt!.getTime());
         next.setUTCMonth(next.getUTCMonth() + config.credentialing.recertificationMonths);
-        await tx.mentorCredentialProfile.update({ where: { id: p.id }, data: { recertDueAt: next } });
+        await tx.mentorCredentialProfile.update({ where: { id: p.id }, data: { recertDueAt: next, recertPaused: false } });
         await writeAuditLogTx(tx, { action: "CREDENTIAL_RECERTIFIED", resource: "MentorCredentialProfile", resourceId: p.userId });
         renewed++;
-      } else if (!p.matchingPaused) {
-        await tx.mentorCredentialProfile.update({ where: { id: p.id }, data: { matchingPaused: true } });
+      } else if (!p.recertPaused) {
+        await tx.mentorCredentialProfile.update({ where: { id: p.id }, data: { recertPaused: true } });
         await writeAuditLogTx(tx, { action: "CREDENTIAL_RECERT_OVERDUE_PAUSED", resource: "MentorCredentialProfile", resourceId: p.userId });
         paused++;
       }

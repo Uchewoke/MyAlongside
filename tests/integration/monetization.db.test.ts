@@ -557,6 +557,50 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
     });
   });
 
+  describe("review #5: recertification pauses are separate from incident pauses", () => {
+    it("recertifying lifts the pause; resolving an incident doesn't", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const jobs = M.credJobs;
+      const quality = await import("../../backend/src/services/credentialing/quality.service");
+      const { loadMentorEligibility } = await import("../../backend/src/services/matching/eligibility");
+      const mentor = await user("MENTOR");
+      await withRls(SYSTEM, (tx: any) => tx.mentorCredentialProfile.create({ data: { userId: mentor.id, level: 1, recertDueAt: new Date(Date.now() - 86_400_000) } }));
+      const profile = () => withRls(SYSTEM, (tx: any) => tx.mentorCredentialProfile.findUnique({ where: { userId: mentor.id } }));
+      const blocked = async () => (await loadMentorEligibility([mentor.id])).get(mentor.id)!.matchingPaused;
+
+      await jobs.recertificationJob();
+      expect(await profile()).toMatchObject({ recertPaused: true, matchingPaused: false });
+      expect(await blocked()).toBe(true);
+
+      // An incident opened and found unsubstantiated must NOT lift the recert pause.
+      const mentee = await user("SEEKER");
+      const match = await M.prisma.match.create({ data: { seekerId: mentee.id, mentorId: mentor.id, status: "ACTIVE", conversation: { create: {} } }, include: { conversation: true } });
+      await M.prisma.message.create({ data: { conversationId: match.conversation.id, senderId: mentor.id, content: "hello" } });
+      const { id: incidentId } = await quality.reportIncident(mentee.id, { mentorId: mentor.id, matchId: match.id, category: "other", description: "a report that will be dismissed" });
+      await quality.adminUpdateIncident("adminA", incidentId, "UNSUBSTANTIATED", "nothing found");
+      expect(await profile()).toMatchObject({ recertPaused: true, matchingPaused: false });
+      expect(await blocked()).toBe(true);
+
+      // Recertify: refresher modules + a fresh clear background check.
+      await withRls(SYSTEM, async (tx: any) => {
+        const core = await tx.trainingModule.findMany({ where: { tier: "CORE", active: true } });
+        for (const m of core) {
+          await tx.trainingCompletion.upsert({
+            where: { userId_moduleId: { userId: mentor.id, moduleId: m.id } },
+            create: { userId: mentor.id, moduleId: m.id, moduleVersion: m.version, scorePercent: 100, passed: true },
+            update: { passed: true, completedAt: new Date() },
+          });
+        }
+        await tx.backgroundCheck.create({ data: { userId: mentor.id, provider: "mock", status: "CLEAR", isRecheck: true } });
+      });
+      await jobs.recertificationJob();
+      const after = await profile();
+      expect(after.recertPaused).toBe(false);
+      expect(after.recertDueAt.getTime()).toBeGreaterThan(Date.now());
+      expect(await blocked()).toBe(false);
+    });
+  });
+
   // ── Credential expiry ───────────────────────────────────────────────────────
 
   describe("credential expiry", () => {

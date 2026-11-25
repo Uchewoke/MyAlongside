@@ -96,7 +96,7 @@ export async function bookSession(input: { menteeId: string; mentorId: string; s
   return withRls(SYSTEM, async (tx) => {
     if (credentialing) {
       const profile = await tx.mentorCredentialProfile.findUnique({ where: { userId: input.mentorId } });
-      if (!profile || profile.level < 3 || profile.matchingPaused) throw new BillingError("This mentor can't host live sessions right now.", 403);
+      if (!profile || profile.level < 3 || profile.matchingPaused || profile.recertPaused) throw new BillingError("This mentor can't host live sessions right now.", 403);
     }
     const windows = await tx.mentorAvailability.findMany({ where: { mentorId: input.mentorId } });
     if (!fitsAvailability(windows, input.startsAt, duration)) throw new BillingError("That time is outside your mentor's availability.");
@@ -277,7 +277,7 @@ export async function joinSession(sessionId: string, userId: string, now = new D
     if (now > closes) throw new BillingError("This session's time has passed.", 409);
     if (userId === s.mentorId) {
       const profile = await tx.mentorCredentialProfile.findUnique({ where: { userId } });
-      if (profile?.matchingPaused) throw new BillingError("Live sessions are paused on your profile while a review is open.", 403);
+      if (profile?.matchingPaused || profile?.recertPaused) throw new BillingError("Live sessions are paused on your profile while a review or recertification is open.", 403);
     }
     if (!s.videoRoomName) {
       // Conditional claim: if both people join at once, only one room name wins.

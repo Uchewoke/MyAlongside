@@ -123,7 +123,8 @@ export async function getLadder(userId: string) {
     const bg = await tx.backgroundCheck.findFirst({ where: { userId }, orderBy: { createdAt: "desc" }, select: { status: true, createdAt: true } });
     return {
       ...evaluation,
-      matchingPaused: profile.matchingPaused,
+      matchingPaused: profile.matchingPaused || profile.recertPaused,
+      recertOverdue: profile.recertPaused,
       payoutsPaused: profile.payoutsPaused,
       recertDueAt: profile.recertDueAt,
       backgroundCheck: bg,

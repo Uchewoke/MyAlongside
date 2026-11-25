@@ -676,6 +676,40 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
     });
   });
 
+  describe("review #8: vendor events can't override a reviewer", () => {
+    it("ignores late vendor results once a person owns the check, but still applies them while pending", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const mentor = await user("MENTOR");
+      const mk = (status: string, rpt: string) =>
+        withRls(SYSTEM, (tx: any) => tx.backgroundCheck.create({ data: { userId: mentor.id, provider: "mock", status, vendorReportId: id(rpt), vendorCandidateId: id(`cand_${rpt}`) } }));
+      const statusOf = async (c: any) => (await withRls(SYSTEM, (tx: any) => tx.backgroundCheck.findUnique({ where: { id: c.id } }))).status;
+      const step = async () => (await withRls(SYSTEM, (tx: any) => tx.credentialStep.findUnique({ where: { userId_key: { userId: mentor.id, key: "background_check" } } })))?.status;
+
+      // Final adverse action taken, step FAILED…
+      const final = await mk("ADVERSE_FINAL", "rpt_final");
+      await withRls(SYSTEM, (tx: any) => M.cred.setStep(tx, mentor.id, "background_check", "FAILED", { reviewerId: "adminA" }));
+      // …then the vendor sends 'clear' under a new event id (the review's scenario).
+      expect(await M.cred.applyBackgroundResult({ eventId: id("e1"), reportId: id("rpt_final"), result: "CLEAR" })).toBe("ignored");
+      expect(await statusOf(final)).toBe("ADVERSE_FINAL");
+      expect(await step()).toBe("FAILED");
+
+      // A CONSIDER re-send can't knock PRE_ADVERSE_SENT back and restart the FCRA wait.
+      const pre = await mk("PRE_ADVERSE_SENT", "rpt_pre");
+      expect(await M.cred.applyBackgroundResult({ eventId: id("e2"), reportId: id("rpt_pre"), result: "CONSIDER" })).toBe("ignored");
+      expect(await statusOf(pre)).toBe("PRE_ADVERSE_SENT");
+
+      // The ignored event is visible to reviewers.
+      const audit = await M.prisma.auditLog.findFirst({ where: { action: "CREDENTIAL_BG_VENDOR_UPDATE_IGNORED", resourceId: final.id } });
+      expect(audit?.metadata).toMatchObject({ currentStatus: "ADVERSE_FINAL", vendorResult: "CLEAR" });
+
+      // Normal flow still works while the vendor owns the check.
+      const pending = await mk("PENDING", "rpt_pending");
+      expect(await M.cred.applyBackgroundResult({ eventId: id("e3"), reportId: id("rpt_pending"), result: "CLEAR" })).toBe("processed");
+      expect(await statusOf(pending)).toBe("CLEAR");
+      expect(await step()).toBe("PASSED");
+    });
+  });
+
   // ── Credential expiry ───────────────────────────────────────────────────────
 
   describe("credential expiry", () => {

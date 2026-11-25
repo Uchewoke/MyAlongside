@@ -259,6 +259,9 @@ export async function consentToBackgroundCheck(userId: string, input: { signedNa
   return { invitationUrl: invite.invitationUrl ?? null };
 }
 
+/** Background-check states in which the vendor (not a person) still owns the outcome. */
+const VENDOR_UPDATABLE = new Set(["CONSENT_PENDING", "PENDING"]);
+
 export async function applyBackgroundResult(evt: BackgroundWebhookEvent): Promise<"processed" | "duplicate" | "ignored"> {
   return withRls(SYSTEM, async (tx) => {
     const seen = await tx.processedWebhookEvent.findUnique({ where: { id: `bg:${evt.eventId}` } });
@@ -268,6 +271,19 @@ export async function applyBackgroundResult(evt: BackgroundWebhookEvent): Promis
       (await tx.backgroundCheck.findUnique({ where: { vendorReportId: evt.reportId } })) ??
       (evt.candidateId ? await tx.backgroundCheck.findFirst({ where: { vendorCandidateId: evt.candidateId }, orderBy: { createdAt: "desc" } }) : null);
     if (!check) return "ignored";
+    // Vendor results only move a check forward while it's still waiting on the
+    // vendor. Once a person owns it (CONSIDER review, FCRA adverse-action steps,
+    // or cleared after review), a late or re-sent vendor event must not undo
+    // their decision or restart the FCRA wait. Record it for the reviewer.
+    if (!VENDOR_UPDATABLE.has(check.status)) {
+      await writeAuditLogTx(tx, {
+        action: "CREDENTIAL_BG_VENDOR_UPDATE_IGNORED",
+        resource: "BackgroundCheck",
+        resourceId: check.id,
+        metadata: { currentStatus: check.status, vendorResult: evt.result, vendorReportId: evt.reportId, mentorId: check.userId },
+      });
+      return "ignored";
+    }
     const status = evt.result === "CLEAR" ? "CLEAR" : evt.result === "CONSIDER" ? "CONSIDER" : evt.result === "CANCELED" ? "CANCELED" : "PENDING";
     await tx.backgroundCheck.update({ where: { id: check.id }, data: { status, vendorReportId: evt.reportId } });
     // CONSIDER never auto-fails: a human runs the FCRA adverse-action process.

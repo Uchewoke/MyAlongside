@@ -16,7 +16,7 @@ import {
   type FeatureFlag,
   type MonetizationConfig,
 } from "../config/monetization";
-import { withRls, SYSTEM, type Tx } from "./rls";
+import { withRls, SYSTEM, currentRlsTx, type Tx } from "./rls";
 
 const TTL_MS = 30_000;
 let cache: { at: number; settings: Map<string, unknown> } | null = null;
@@ -42,15 +42,25 @@ export function deepMerge<T>(base: T, override: unknown): T {
 
 async function loadSettings(): Promise<Map<string, unknown>> {
   if (cache && Date.now() - cache.at < TTL_MS) return cache.settings;
+  const tx = currentRlsTx();
   try {
-    const rows = await withRls(SYSTEM, (tx) => tx.platformSetting.findMany());
+    // Inside a transaction: read through it (PlatformSetting is readable in any
+    // RLS context) instead of opening a second transaction on another pool
+    // connection. Not cached, because that transaction might still roll back.
+    const rows = tx ? await tx.platformSetting.findMany() : await withRls(SYSTEM, (t) => t.platformSetting.findMany());
     const settings = new Map(rows.map((r: { key: string; value: unknown }) => [r.key, r.value]));
-    cache = { at: Date.now(), settings };
+    if (!tx) cache = { at: Date.now(), settings };
     return settings;
   } catch (err) {
-    // Table missing (migration not yet applied) or DB hiccup: fall back to defaults/env.
-    console.error("[settings] Falling back to defaults:", (err as Error).message);
-    return cache?.settings ?? new Map();
+    // Never silently switch to defaults: that would charge/pay with the wrong
+    // numbers. A stale cache is still the admin's real settings, so use it.
+    if (cache) {
+      console.error("[settings] Using last known settings:", (err as Error).message);
+      return cache.settings;
+    }
+    // Only acceptable default: the table doesn't exist yet (migration not applied).
+    if ((err as { code?: string }).code === "P2021") return new Map();
+    throw err;
   }
 }
 

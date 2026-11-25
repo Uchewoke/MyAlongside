@@ -1,0 +1,64 @@
+/**
+ * Review 2 #3: reading settings inside an open transaction must not need a
+ * second pool connection, and must never silently fall back to defaults.
+ *
+ * Runs with a ONE-connection pool so any nested transaction is starved —
+ * exactly what happens under load in production.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+const URL_ = process.env.MONETIZATION_TEST_DATABASE_URL;
+if (URL_) {
+  const host = new URL(URL_).hostname;
+  if (!["127.0.0.1", "localhost"].includes(host)) throw new Error("Refusing to run DB tests against a non-local host");
+  process.env.DATABASE_URL = `${URL_}${URL_.includes("?") ? "&" : "?"}connection_limit=1&pool_timeout=3`;
+}
+
+let M: any;
+
+describe.skipIf(!URL_)("settings inside transactions (1-connection pool)", () => {
+  beforeAll(async () => {
+    M = {
+      prisma: (await import("../../backend/src/lib/prisma")).prisma,
+      rls: await import("../../backend/src/lib/rls"),
+      settings: await import("../../backend/src/lib/platform-settings"),
+    };
+    await M.rls.withRls(M.rls.SYSTEM, (tx: any) =>
+      tx.platformSetting.upsert({
+        where: { key: "monetization" },
+        create: { key: "monetization", value: { payouts: { targetPayoutPercentOfNetRevenue: 42 } } },
+        update: { value: { payouts: { targetPayoutPercentOfNetRevenue: 42 } } },
+      })
+    );
+  });
+
+  afterAll(async () => {
+    await M?.rls.withRls(M.rls.SYSTEM, (tx: any) => tx.platformSetting.deleteMany({ where: { key: "monetization" } }));
+    await M?.prisma.$disconnect();
+  });
+
+  it("returns the admin's settings from inside a SYSTEM transaction without a second connection", async () => {
+    M.settings.invalidateSettingsCache();
+    const cfg = await M.rls.withRls(M.rls.SYSTEM, () => M.settings.getMonetizationConfig());
+    expect(cfg.payouts.targetPayoutPercentOfNetRevenue).toBe(42);
+  }, 30_000);
+
+  it("also works from inside a user-context transaction (settings are readable there)", async () => {
+    M.settings.invalidateSettingsCache();
+    const cfg = await M.rls.withRls({ role: "MENTOR", userId: "someone" }, () => M.settings.getMonetizationConfig());
+    expect(cfg.payouts.targetPayoutPercentOfNetRevenue).toBe(42);
+    expect(await M.rls.withRls({ role: "SEEKER", userId: "u" }, () => M.settings.isFeatureEnabled("pricing_v2"))).toBe(true);
+  }, 30_000);
+
+  it("never caches values read inside a transaction (it might roll back)", async () => {
+    M.settings.invalidateSettingsCache();
+    await expect(
+      M.rls.withRls(M.rls.SYSTEM, async (tx: any) => {
+        await tx.platformSetting.update({ where: { key: "monetization" }, data: { value: { payouts: { targetPayoutPercentOfNetRevenue: 7 } } } });
+        expect((await M.settings.getMonetizationConfig()).payouts.targetPayoutPercentOfNetRevenue).toBe(7);
+        throw new Error("rollback");
+      })
+    ).rejects.toThrow("rollback");
+    expect((await M.settings.getMonetizationConfig()).payouts.targetPayoutPercentOfNetRevenue).toBe(42);
+  }, 30_000);
+});

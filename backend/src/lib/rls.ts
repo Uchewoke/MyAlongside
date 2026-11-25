@@ -17,6 +17,7 @@
  *   - adminCtx(userId)   → admin console reads/writes.
  */
 
+import { AsyncLocalStorage } from "async_hooks";
 import { prisma, type TransactionClient } from "./prisma";
 
 export type RlsRole = "ADMIN" | "SYSTEM" | "MENTOR" | "SEEKER";
@@ -53,8 +54,20 @@ export async function withRls<T>(
   return prisma.$transaction(
     async (tx) => {
       await tx.$queryRaw`SELECT set_config('app.role', ${ctx.role}, true), set_config('app.user_id', ${ctx.userId ?? ""}, true)`;
-      return fn(tx as unknown as Tx);
+      return activeTx.run(tx as unknown as Tx, () => fn(tx as unknown as Tx));
     },
     { timeout: options.timeoutMs ?? 15_000, maxWait: 10_000 }
   );
+}
+
+/**
+ * The transaction the current async call chain is running inside, if any.
+ * Shared helpers (e.g. settings) use it instead of opening a second
+ * transaction, which would need a second pool connection while the first is
+ * held, and can time out under load.
+ */
+const activeTx = new AsyncLocalStorage<Tx>();
+
+export function currentRlsTx(): Tx | undefined {
+  return activeTx.getStore();
 }

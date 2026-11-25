@@ -4,6 +4,7 @@
  * in admin-monetization.routes.ts.
  */
 
+import rateLimit from "express-rate-limit";
 import { z } from "zod";
 import { createSecureRouter, Permission } from "../middleware/permissions.middleware";
 import { requireFlag } from "../middleware/feature-flag.middleware";
@@ -14,6 +15,12 @@ import * as quality from "../services/credentialing/quality.service";
 import { DISCLAIMER } from "../config/monetization";
 
 const router = createSecureRouter();
+// Abuse brake on safety reports (the service also caps reports per person per day).
+const incidentLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 10,
+  message: { error: "Too many reports. If someone is in danger, use Escalate or call 911." },
+});
 const flag = requireFlag("credentialing_v2");
 const mentorish = ["MENTOR", "SEEKER"]; // seekers may apply (graduate → mentor)
 
@@ -87,8 +94,8 @@ router.post("/ratings", Permission.role(["SEEKER"]), flag, handle(async (req: Au
   return { ok: true };
 }));
 
-router.post("/incidents", Permission.auth(), flag, handle(async (req: AuthRequest) =>
-  quality.reportIncident(req.auth!.sub, parse(z.object({ mentorId: z.string().min(1), matchId: z.string().optional(), category: z.string(), description: z.string().min(10).max(4000) }), req.body))
+router.post("/incidents", Permission.role(["SEEKER"], incidentLimiter), flag, handle(async (req: AuthRequest) =>
+  quality.reportIncident(req.auth!.sub, parse(z.object({ mentorId: z.string().min(1), matchId: z.string().min(1), category: z.string(), description: z.string().min(10).max(4000) }), req.body))
 ));
 
 /** Crisis escalation is safety-critical: available regardless of feature flags. */

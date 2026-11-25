@@ -439,6 +439,40 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
     });
   });
 
+  // ── Code-review fixes ───────────────────────────────────────────────────────
+
+  describe("review #1: safety reports can't be used to freeze arbitrary mentors", () => {
+    it("requires the reporter's own match, only auto-pauses after real contact, and caps reports per day", async () => {
+      const quality = await import("../../backend/src/services/credentialing/quality.service");
+      const { withRls, SYSTEM } = M.rls;
+      const mentor = await user("MENTOR");
+      const stranger = await user("SEEKER");
+      const mentee = await user("SEEKER");
+      const match = await M.prisma.match.create({ data: { seekerId: mentee.id, mentorId: mentor.id, status: "ACTIVE", conversation: { create: {} } }, include: { conversation: true } });
+      const paused = async () => (await withRls(SYSTEM, (tx: any) => tx.mentorCredentialProfile.findUnique({ where: { userId: mentor.id } })))?.matchingPaused ?? false;
+      const report = (who: string, matchId: string) => quality.reportIncident(who, { mentorId: mentor.id, matchId, category: "other", description: "0123456789 something happened" });
+
+      // The exact attack from the review: a stranger with no link to the mentor.
+      await expect(report(stranger.id, match.id)).rejects.toMatchObject({ status: 404 });
+      // The mentor can't report against themselves through the mentee's match.
+      await expect(report(mentor.id, match.id)).rejects.toMatchObject({ status: 404 });
+      expect(await paused()).toBe(false);
+
+      // A match where the mentor never wrote: recorded, but no automatic pause.
+      expect(await report(mentee.id, match.id)).toMatchObject({ autoPaused: false });
+      expect(await paused()).toBe(false);
+
+      // After real contact, a report pauses matching + payouts.
+      await M.prisma.message.create({ data: { conversationId: match.conversation.id, senderId: mentor.id, content: "hi" } });
+      expect(await report(mentee.id, match.id)).toMatchObject({ autoPaused: true });
+      expect(await paused()).toBe(true);
+
+      // Daily cap.
+      await report(mentee.id, match.id);
+      await expect(report(mentee.id, match.id)).rejects.toMatchObject({ status: 429 });
+    });
+  });
+
   // ── Credential expiry ───────────────────────────────────────────────────────
 
   describe("credential expiry", () => {

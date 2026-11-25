@@ -70,22 +70,53 @@ async function setPause(tx: Tx, mentorId: string, paused: boolean) {
   });
 }
 
-export async function reportIncident(reporterId: string, input: { mentorId: string; matchId?: string; category: string; description: string }) {
+/** Max reports one person can file per rolling 24 hours (abuse brake; real emergencies use Escalate). */
+export const MAX_REPORTS_PER_DAY = 3;
+
+/**
+ * A mentee reports their mentor. Only the mentee of a real match can report,
+ * and the mentor is paused automatically only when they have actually been
+ * in contact with this mentee (sent at least one message). Otherwise the
+ * report is recorded and the safety team triages it before any pause — so
+ * nobody can freeze a mentor they have never interacted with.
+ */
+export async function reportIncident(reporterId: string, input: { mentorId: string; matchId: string; category: string; description: string }) {
   if (!INCIDENT_CATEGORIES.includes(input.category as any)) throw new CredentialError("Choose a category.");
-  if (input.matchId) {
-    const m = await prisma.match.findUnique({ where: { id: input.matchId } });
-    if (!m || m.mentorId !== input.mentorId || (m.seekerId !== reporterId && m.mentorId !== reporterId)) throw new CredentialError("Match not found.", 404);
-  }
+  const m = await prisma.match.findUnique({
+    where: { id: input.matchId },
+    select: { seekerId: true, mentorId: true, conversation: { select: { id: true } } },
+  });
+  if (!m || m.mentorId !== input.mentorId || m.seekerId !== reporterId) throw new CredentialError("Match not found.", 404);
+
+  const since = new Date(Date.now() - 86_400_000);
+  const mentorHasContacted = m.conversation
+    ? (await prisma.message.count({ where: { conversationId: m.conversation.id, senderId: m.mentorId } })) > 0
+    : false;
+
   const incident = await withRls(SYSTEM, async (tx) => {
+    const recent = await tx.safetyIncident.count({ where: { reporterId, createdAt: { gte: since } } });
+    if (recent >= MAX_REPORTS_PER_DAY) {
+      throw new CredentialError("You've sent several reports today. If someone is in danger, use Escalate or call 911.", 429);
+    }
     const i = await tx.safetyIncident.create({
-      data: { mentorId: input.mentorId, reporterId, matchId: input.matchId ?? null, category: input.category, description: input.description.slice(0, 4000) },
+      data: { mentorId: input.mentorId, reporterId, matchId: input.matchId, category: input.category, description: input.description.slice(0, 4000) },
     });
-    await setPause(tx, input.mentorId, true);
-    await writeAuditLogTx(tx, { userId: reporterId, action: "SAFETY_INCIDENT_REPORTED", resource: "SafetyIncident", resourceId: i.id, metadata: { mentorId: input.mentorId, category: input.category } });
+    if (mentorHasContacted) await setPause(tx, input.mentorId, true);
+    await writeAuditLogTx(tx, {
+      userId: reporterId,
+      action: "SAFETY_INCIDENT_REPORTED",
+      resource: "SafetyIncident",
+      resourceId: i.id,
+      metadata: { mentorId: input.mentorId, category: input.category, autoPaused: mentorHasContacted },
+    });
     return i;
   });
-  await notifySafetyTeam(`New safety incident (${input.category})`, [`Incident ${incident.id} was reported. The mentor's matching and payouts are paused until it's reviewed.`]);
-  return { id: incident.id };
+  await notifySafetyTeam(`New safety incident (${input.category})`, [
+    mentorHasContacted
+      ? `Incident ${incident.id} was reported. The mentor's matching and payouts are paused until it's reviewed.`
+      : `Incident ${incident.id} was reported about a mentor who hasn't messaged this mentee. Nothing was paused automatically; please triage.`,
+  ]);
+  return { id: incident.id, autoPaused: mentorHasContacted };
 }
 
 export async function adminUpdateIncident(adminId: string, incidentId: string, status: "UNDER_REVIEW" | "SUBSTANTIATED" | "UNSUBSTANTIATED", notes?: string) {

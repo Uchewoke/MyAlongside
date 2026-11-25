@@ -51,6 +51,8 @@ export interface PairResult {
   requiredWeeks: number;
   reason: string;
   paymentId: string | null;
+  /** Every payment that funded a qualifying week. A refund of ANY of them claws the earning back. */
+  paymentIds: string[];
   subscriptionId: string | null;
 }
 
@@ -118,7 +120,11 @@ export async function evaluateMonth(periodMonth: string, onlyMentorId?: string):
       },
       config.payouts
     );
-    const fundedBucket = [...held].find((b) => paymentByBucket.get(b)) ?? [...held].find((b) => subscriptionByBucket.get(b));
+    // A month can be funded by two invoices (billing periods rarely align with
+    // calendar months); record all of them so either refund reaches this earning.
+    const fundingBuckets = evaluation.qualifyingBuckets.length ? evaluation.qualifyingBuckets : [...held];
+    const paymentIds = [...new Set(fundingBuckets.map((b) => paymentByBucket.get(b)).filter((x): x is string => Boolean(x)))];
+    const fundedBucket = fundingBuckets.find((b) => paymentByBucket.get(b)) ?? fundingBuckets.find((b) => subscriptionByBucket.get(b));
     pairs.push({
       mentorId: m.mentorId,
       menteeId: m.seekerId,
@@ -127,7 +133,8 @@ export async function evaluateMonth(periodMonth: string, onlyMentorId?: string):
       qualifyingWeeks: evaluation.qualifyingWeeks,
       requiredWeeks: evaluation.requiredWeeks,
       reason: evaluation.reason,
-      paymentId: fundedBucket !== undefined ? paymentByBucket.get(fundedBucket) ?? null : null,
+      paymentId: paymentIds[0] ?? null,
+      paymentIds,
       subscriptionId: fundedBucket !== undefined ? subscriptionByBucket.get(fundedBucket) ?? null : null,
     });
   }
@@ -198,7 +205,7 @@ export async function finalizeMonth(periodMonth: string, now = new Date()): Prom
           menteeAlias: p.menteeAlias,
           paymentId: p.paymentId,
           subscriptionId: p.subscriptionId,
-          metadata: { qualifyingWeeks: p.earning!.qualifyingWeeks, prorated: p.earning!.prorated, heldFraction: p.earning!.heldFraction },
+          metadata: { qualifyingWeeks: p.earning!.qualifyingWeeks, prorated: p.earning!.prorated, heldFraction: p.earning!.heldFraction, paymentIds: p.paymentIds },
         });
         if (ok) created++;
 
@@ -213,7 +220,7 @@ export async function finalizeMonth(periodMonth: string, now = new Date()): Prom
         const already = await tx.earningEvent.findUnique({ where: { idempotencyKey: `retention:${mentorId}:${p.menteeId}` } });
         const bonus = retentionBonusDue(months.map((mm) => activeSet.has(mm)), Boolean(already), config.payouts);
         if (bonus > 0) {
-          if (await upsertEvent(tx, { mentorId, type: "RETENTION_BONUS", amountCents: bonus, periodMonth, idempotencyKey: `retention:${mentorId}:${p.menteeId}`, basis: now, menteeId: p.menteeId, menteeAlias: p.menteeAlias, paymentId: p.paymentId, subscriptionId: p.subscriptionId })) created++;
+          if (await upsertEvent(tx, { mentorId, type: "RETENTION_BONUS", amountCents: bonus, periodMonth, idempotencyKey: `retention:${mentorId}:${p.menteeId}`, basis: now, menteeId: p.menteeId, menteeAlias: p.menteeAlias, paymentId: p.paymentId, subscriptionId: p.subscriptionId, metadata: { paymentIds: p.paymentIds } })) created++;
         }
       }
     });

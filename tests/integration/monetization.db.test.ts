@@ -774,6 +774,36 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
     });
   });
 
+  describe("review2 #2: months funded by two invoices", () => {
+    it("refunding the second invoice of a mid-month billing cycle claws the earning back", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const mentor = await user("MENTOR");
+      const seeker = await user("SEEKER");
+      const start = new Date("2026-07-01T00:00:00Z");
+      await withRls(SYSTEM, (tx: any) => tx.mentorCredentialProfile.create({ data: { userId: mentor.id, level: 2 } }));
+      const p = await price("c599split", "COMPANION", 599);
+      const { invB } = await withRls(SYSTEM, async (tx: any) => {
+        const sub = await tx.subscription.create({ data: { userId: seeker.id, planId: p.planId, status: "ACTIVE", source: "STRIPE", currentPeriodStart: new Date("2026-07-15T00:00:00Z"), currentPeriodEnd: new Date("2026-08-15T00:00:00Z") } });
+        await tx.subscriptionPayment.create({ data: { subscriptionId: sub.id, userId: seeker.id, stripeChargeId: id("ch_splitA"), amountCents: 599, periodStart: new Date("2026-06-15T00:00:00Z"), periodEnd: new Date("2026-07-15T00:00:00Z") } });
+        const b = await tx.subscriptionPayment.create({ data: { subscriptionId: sub.id, userId: seeker.id, stripeChargeId: id("ch_splitB"), amountCents: 599, periodStart: new Date("2026-07-15T00:00:00Z"), periodEnd: new Date("2026-08-15T00:00:00Z") } });
+        return { invB: b };
+      });
+      const match = await M.prisma.match.create({ data: { seekerId: seeker.id, mentorId: mentor.id, status: "ACTIVE", activatedAt: start, createdAt: start, conversation: { create: {} } }, include: { conversation: true } });
+      // Active in week 1 (invoice A) and weeks 3–4 (invoice B).
+      for (const day of [2, 16, 23]) {
+        await M.prisma.message.create({ data: { conversationId: match.conversation.id, senderId: seeker.id, content: "hi", createdAt: new Date(Date.UTC(2026, 6, day, 9)) } });
+        await M.prisma.message.create({ data: { conversationId: match.conversation.id, senderId: mentor.id, content: "here", createdAt: new Date(Date.UTC(2026, 6, day, 10)) } });
+      }
+      await M.earnings.finalizeMonth("2026-07", new Date("2026-08-03T00:00:00Z"));
+      const ev = await withRls(SYSTEM, (tx: any) => tx.earningEvent.findFirst({ where: { mentorId: mentor.id, type: "COMPANION_ACTIVE" } }));
+      expect(ev.metadata.paymentIds).toHaveLength(2);
+      expect(ev.metadata.paymentIds).toContain(invB.id);
+
+      await M.webhooks.processStripeEvent({ id: id("evt_refund_splitB"), type: "charge.refunded", data: { object: { id: id("ch_splitB"), refunded: true, amount_refunded: 599, payment_intent: null, invoice: null } } });
+      expect((await withRls(SYSTEM, (tx: any) => tx.earningEvent.findUnique({ where: { id: ev.id } }))).status).toBe("REVERSED");
+    });
+  });
+
   // ── Credential expiry ───────────────────────────────────────────────────────
 
   describe("credential expiry", () => {

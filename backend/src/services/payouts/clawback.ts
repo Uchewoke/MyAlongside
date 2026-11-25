@@ -20,7 +20,13 @@ export interface ClawbackResult {
 
 export async function clawbackForPayment(tx: Tx, paymentId: string, reason: string, qualityBonusPercent: number): Promise<ClawbackResult> {
   const events = await tx.earningEvent.findMany({
-    where: { paymentId, amountCents: { gt: 0 }, status: { not: "REVERSED" }, type: { notIn: ["CLAWBACK", "ADJUSTMENT"] } },
+    where: {
+      // Directly linked, or funded in part by this payment (multi-invoice months).
+      OR: [{ paymentId }, { metadata: { path: ["paymentIds"], array_contains: [paymentId] } }],
+      amountCents: { gt: 0 },
+      status: { not: "REVERSED" },
+      type: { notIn: ["CLAWBACK", "ADJUSTMENT"] },
+    },
   });
   const now = new Date();
   let reversed = 0;

@@ -103,6 +103,8 @@ export interface PairEarning {
 export interface PairEvaluation {
   earning: PairEarning | null;
   qualifyingWeeks: number;
+  /** Bucket indexes that counted (held, active both ways, on an eligible plan). */
+  qualifyingBuckets: number[];
   requiredWeeks: number;
   reason: string;
 }
@@ -115,9 +117,9 @@ export function evaluatePair(input: PairMonthInput, cfg: PayoutConfig): PairEval
   const heldFraction = Math.min(1, input.heldBuckets.size / total);
   const requiredWeeks = input.switched ? Math.max(1, Math.ceil(cfg.activeMinWeeks * heldFraction)) : cfg.activeMinWeeks;
 
-  if (input.mentorLevel < 2) return { earning: null, qualifyingWeeks: qualifying.length, requiredWeeks, reason: "Volunteer level (unpaid)" };
+  if (input.mentorLevel < 2) return { earning: null, qualifyingWeeks: qualifying.length, qualifyingBuckets: qualifying, requiredWeeks, reason: "Volunteer level (unpaid)" };
   if (qualifying.length < requiredWeeks) {
-    return { earning: null, qualifyingWeeks: qualifying.length, requiredWeeks, reason: `${qualifying.length}/${requiredWeeks} active weeks` };
+    return { earning: null, qualifyingWeeks: qualifying.length, qualifyingBuckets: qualifying, requiredWeeks, reason: `${qualifying.length}/${requiredWeeks} active weeks` };
   }
 
   const guideWeeks = qualifying.filter((b) => input.planByBucket.get(b) === "GUIDE").length;
@@ -138,6 +140,7 @@ export function evaluatePair(input: PairMonthInput, cfg: PayoutConfig): PairEval
       heldFraction,
     },
     qualifyingWeeks: qualifying.length,
+    qualifyingBuckets: qualifying,
     requiredWeeks,
     reason: "active",
   };

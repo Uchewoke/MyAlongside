@@ -45,13 +45,14 @@ export function CredentialBadges({ credential }: { credential?: PublicCredential
 export function EscalateButton({ matchId }: { matchId: string }) {
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState("");
-  const [state, setState] = useState<"idle" | "sending" | "sent" | "error">("idle");
+  const [state, setState] = useState<"idle" | "sending" | "sent" | "notNotified" | "error">("idle");
 
   async function escalate() {
     setState("sending");
     try {
-      await api("/api/credentialing/escalate", { method: "POST", body: { matchId, note } });
-      setState("sent");
+      const res = await api<{ safetyTeamNotified?: boolean }>("/api/credentialing/escalate", { method: "POST", body: { matchId, note } });
+      // Recorded is not the same as alerted: only an explicit true counts.
+      setState(res.safetyTeamNotified === true ? "sent" : "notNotified");
     } catch {
       setState("error");
     }
@@ -83,12 +84,13 @@ export function EscalateButton({ matchId }: { matchId: string }) {
               <li>Stay with them in the chat and share these numbers.</li>
             </ul>
             {state === "sent" ? (
-              <p className="mt-5 rounded-xl bg-emerald-50 px-3 py-2 text-sm text-emerald-800">The MyAlongside safety team has been alerted and will follow up.</p>
+              <p role="status" className="mt-5 rounded-xl bg-emerald-50 px-3 py-2 text-sm text-emerald-800">We&apos;ve emailed the MyAlongside safety team. They may not see it right away, so don&apos;t wait for a reply: use 911 or 988 above if anyone needs help now.</p>
             ) : (
               <>
                 <label className="mt-5 block text-xs font-medium text-stone-600" htmlFor="escalate-note">What&apos;s happening? (optional, goes to the safety team only)</label>
                 <textarea id="escalate-note" className="input-field mt-1 h-20" value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} />
-                {state === "error" && <p className="mt-2 text-xs text-rose-700">Couldn&apos;t reach the safety team. Please still share 988 / 911.</p>}
+                {state === "notNotified" && <p role="alert" className="mt-2 text-sm font-medium text-rose-700">This was recorded, but we couldn&apos;t alert the safety team. Don&apos;t wait for them: use 911 or 988 above now. You can also try again.</p>}
+                {state === "error" && <p role="alert" className="mt-2 text-sm font-medium text-rose-700">Couldn&apos;t reach the safety team. Use 911 or 988 above now. You can also try again.</p>}
                 <button type="button" onClick={() => void escalate()} disabled={state === "sending"} className="mt-4 w-full rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-50">
                   {state === "sending" ? "Alerting…" : "Alert the safety team"}
                 </button>

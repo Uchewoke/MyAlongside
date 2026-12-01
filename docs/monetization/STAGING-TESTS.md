@@ -364,7 +364,7 @@ The $2.50 Companion pay needs 3 active weeks in a closed month. On staging, chec
 
 ## 7. Safety and audits (20 min)
 
-1. **Escalate:** in any chat, click **Escalate**. The dialog shows **988 / 911** first → **Alert the safety team** → an email reaches `SAFETY_NOTIFY_TO` (if Resend is set up). AuditLog has `SAFETY_CRISIS_ESCALATED`.
+1. **Escalate:** in any chat, click **Escalate**. The dialog shows **988 / 911** first → **Alert the safety team** → an email reaches `SAFETY_NOTIFY_TO` (if Resend is set up). AuditLog has `SAFETY_CRISIS_ESCALATED`. Then turn email off (unset `RESEND_API_KEY`, restart the API) and escalate again: the dialog must say the team **couldn't** be alerted, never that it was. Turn email back on afterwards.
 2. **Incident report** (no screen yet; use the API). Log in as **Mia** to get a token:
    ```bash
    TOKEN=$(curl -s -X POST http://localhost:4000/api/auth/login -H "Content-Type: application/json" \

@@ -172,8 +172,11 @@ export async function escalateCrisis(reporterId: string, matchId: string, note: 
   await withRls(SYSTEM, (tx) =>
     writeAuditLogTx(tx, { userId: reporterId, action: "SAFETY_CRISIS_ESCALATED", resource: "Match", resourceId: matchId, metadata: { note: note.slice(0, 1000) } })
   );
-  await notifySafetyTeam("URGENT: crisis escalation", [`A crisis escalation was raised on match ${matchId}. Review it now in the admin console.`]);
+  // The escalation is already recorded. Tell the caller whether anyone was
+  // actually emailed, so the UI never promises help that isn't coming.
+  const safetyTeamNotified = await notifySafetyTeam("URGENT: crisis escalation", [`A crisis escalation was raised on match ${matchId}. Review it now in the admin console.`]);
   return {
+    safetyTeamNotified,
     resources: [
       { label: "988 Suicide & Crisis Lifeline", action: "Call or text 988" },
       { label: "Emergency services", action: "Call 911 if anyone is in immediate danger" },
@@ -181,9 +184,13 @@ export async function escalateCrisis(reporterId: string, matchId: string, note: 
   };
 }
 
-async function notifySafetyTeam(subject: string, lines: string[]) {
-  const to = (process.env.SAFETY_NOTIFY_TO ?? process.env.NOTIFY_TO ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-  for (const addr of to) await sendNotificationEmail(addr, subject, lines).catch(() => undefined);
+/** True only if the email provider accepted the alert for at least one recipient. */
+async function notifySafetyTeam(subject: string, lines: string[]): Promise<boolean> {
+  const to = (process.env.SAFETY_NOTIFY_TO?.trim() || process.env.NOTIFY_TO || "").split(",").map((s) => s.trim()).filter(Boolean);
+  const results = await Promise.all(to.map((addr) => sendNotificationEmail(addr, subject, lines).catch(() => false)));
+  const notified = results.some(Boolean);
+  if (!notified) console.error(`[safety] ALERT NOT SENT (${to.length} recipients configured): ${subject}`);
+  return notified;
 }
 
 // ── Conversation audits ───────────────────────────────────────────────────────

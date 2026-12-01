@@ -102,6 +102,30 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
     });
   }
 
+  /** Run `fn` with a fake email provider. Returns the emails it accepted. Nothing leaves this machine. */
+  async function withEmail(accepts: (to: string) => boolean, fn: () => Promise<unknown>) {
+    const accepted: { to: string; subject: string }[] = [];
+    const saved = { fetch: globalThis.fetch, key: process.env.RESEND_API_KEY, from: process.env.EMAIL_FROM };
+    process.env.RESEND_API_KEY = "re_fake_never_used";
+    process.env.EMAIL_FROM = "MyAlongside <test@test.local>";
+    globalThis.fetch = (async (url: any, init: any) => {
+      if (String(url) !== "https://api.resend.com/emails") throw new Error(`Unexpected request: ${url}`);
+      const { to, subject } = JSON.parse(init.body);
+      if (!accepts(to[0])) return new Response("rejected", { status: 500 });
+      accepted.push({ to: to[0], subject });
+      return new Response("{}", { status: 200 });
+    }) as any;
+    try {
+      await fn();
+    } finally {
+      globalThis.fetch = saved.fetch;
+      process.env.RESEND_API_KEY = saved.key ?? "";
+      if (saved.from === undefined) delete process.env.EMAIL_FROM;
+      else process.env.EMAIL_FROM = saved.from;
+    }
+    return accepted;
+  }
+
   // ── RLS ─────────────────────────────────────────────────────────────────────
 
   describe("row level security", () => {
@@ -1140,6 +1164,29 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
       } finally {
         await withRls(SYSTEM, (tx: any) => tx.trainingModule.update({ where: { id: mod.id }, data: { active: false } }));
       }
+    });
+  });
+
+  describe("Copilot review: failed emails are retried", () => {
+    it("a credential-expiry warning is only marked sent once it's accepted", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const mentor = await user("MENTOR");
+      const cred = await withRls(SYSTEM, (tx: any) =>
+        tx.externalCredential.create({
+          data: { userId: mentor.id, credentialType: "LPC", issuingBody: "Board", credentialNumberEnc: "v1:a:b:c", expiresAt: new Date(Date.now() + 4.5 * 86_400_000), status: "VERIFIED" },
+        })
+      );
+      const marked = async () => (await withRls(SYSTEM, (tx: any) => tx.externalCredential.findUnique({ where: { id: cred.id } }))).remindersSent;
+
+      await withEmail(() => false, () => M.credJobs.credentialExpiryJob());
+      expect(await marked()).toEqual([]);
+
+      const mine = (await withEmail(() => true, () => M.credJobs.credentialExpiryJob())).filter((e) => e.to === mentor.email);
+      expect(mine).toEqual([{ to: mentor.email, subject: "Your credential expires in 5 days" }]);
+      expect([...(await marked())].sort((a, b) => a - b)).toEqual([7, 30, 60]);
+
+      const again = await withEmail(() => true, () => M.credJobs.credentialExpiryJob());
+      expect(again.filter((e) => e.to === mentor.email)).toEqual([]);
     });
   });
 

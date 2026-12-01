@@ -53,10 +53,13 @@ export async function credentialExpiryJob(now = new Date()) {
     if (threshold === null) continue;
     const mentor = await prisma.user.findUnique({ where: { id: c.userId }, select: { email: true } });
     if (mentor) {
-      await sendNotificationEmail(mentor.email, `Your credential expires in ${threshold} days`, [
+      // A retry can run days after the threshold, so state the real time left.
+      const daysLeft = Math.ceil((c.expiresAt.getTime() - now.getTime()) / 86_400_000);
+      const sentOk = await sendNotificationEmail(mentor.email, `Your credential expires in ${daysLeft} day${daysLeft === 1 ? "" : "s"}`, [
         `Your ${c.credentialType.replace(/_/g, " ").toLowerCase()} credential expires on ${c.expiresAt.toDateString()}.`,
         "Upload the renewal before then to keep your Credentialed Guide status and your Guide mentees.",
       ], { label: "Update credential", url: `${FRONTEND_URL}/mentor/ladder` });
+      if (!sentOk) continue; // not marked as sent, so the next run tries again
     }
     // Mark every threshold at or above this one as handled.
     const sent = [...new Set([...c.remindersSent, ...thresholds.filter((t) => t >= threshold)])];

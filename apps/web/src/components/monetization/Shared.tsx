@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { AlertTriangle, BadgeCheck, LifeBuoy, X } from "lucide-react";
 import { api, DISCLAIMER } from "@/lib/monetization";
 
@@ -43,9 +43,19 @@ export function CredentialBadges({ credential }: { credential?: PublicCredential
  * alerts the MyAlongside safety team.
  */
 export function EscalateButton({ matchId }: { matchId: string }) {
-  const [open, setOpen] = useState(false);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
   const [note, setNote] = useState("");
   const [state, setState] = useState<"idle" | "sending" | "sent" | "notNotified" | "error">("idle");
+
+  // showModal() makes the page behind inert, closes on Escape and returns
+  // focus to the Escalate button. Focus starts on the heading so screen
+  // readers go straight into the crisis information.
+  function openDialog() {
+    if (state !== "sending") setState("idle"); // a later emergency can be escalated too
+    dialogRef.current?.showModal();
+    titleRef.current?.focus();
+  }
 
   async function escalate() {
     setState("sending");
@@ -62,19 +72,23 @@ export function EscalateButton({ matchId }: { matchId: string }) {
     <>
       <button
         type="button"
-        onClick={() => setOpen(true)}
+        onClick={openDialog}
+        aria-haspopup="dialog"
         className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
       >
         <LifeBuoy className="h-4 w-4" aria-hidden /> Escalate
       </button>
-      {open && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/50 p-4" role="dialog" aria-modal="true" aria-labelledby="escalate-title">
-          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+      {/* No display utility (flex/grid/block) here: it would show the dialog while closed. */}
+      <dialog
+        ref={dialogRef}
+        aria-labelledby="escalate-title"
+        className="m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-2xl bg-white p-6 text-left shadow-xl backdrop:bg-stone-900/50"
+      >
             <div className="flex items-start justify-between">
-              <h2 id="escalate-title" className="flex items-center gap-2 text-lg font-bold text-stone-900">
+              <h2 id="escalate-title" ref={titleRef} tabIndex={-1} className="flex items-center gap-2 text-lg font-bold text-stone-900">
                 <AlertTriangle className="h-5 w-5 text-rose-600" aria-hidden /> Someone may be in crisis
               </h2>
-              <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="rounded-lg p-1 text-stone-400 hover:bg-stone-100">
+              <button type="button" onClick={() => dialogRef.current?.close()} aria-label="Close" className="rounded-lg p-1 text-stone-400 hover:bg-stone-100">
                 <X className="h-5 w-5" />
               </button>
             </div>
@@ -96,9 +110,7 @@ export function EscalateButton({ matchId }: { matchId: string }) {
                 </button>
               </>
             )}
-          </div>
-        </div>
-      )}
+      </dialog>
     </>
   );
 }

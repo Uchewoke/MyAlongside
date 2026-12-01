@@ -64,6 +64,13 @@ describe("entitlements", () => {
     expect(r.liveSessionsRemaining).toBe(1);
   });
 
+  it("a multi-month sponsored Guide seat shows a fresh allowance each month; Stripe seats wait for their invoice", () => {
+    const used = { planCode: "GUIDE" as const, liveSessionsUsed: 2 };
+    expect(resolve([sub({ ...used, source: "SPONSOR", allowancePeriodStart: daysAgo(40) })]).liveSessionsRemaining).toBe(2);
+    expect(resolve([sub({ ...used, source: "SPONSOR", allowancePeriodStart: daysAgo(10) })]).liveSessionsRemaining).toBe(0);
+    expect(resolve([sub({ ...used, source: "STRIPE", allowancePeriodStart: daysAgo(40) })]).liveSessionsRemaining).toBe(0);
+  });
+
   it("Journey Pass and gift/sponsor/scholarship seats grant Companion-level access", () => {
     expect(resolve([sub({ planCode: "JOURNEY_PASS", source: "JOURNEY_PASS" })]).entitlements.canChat).toBe(true);
     for (const source of ["GIFT", "SPONSOR", "SCHOLARSHIP"]) expect(resolve([sub({ source })]).plan).toBe("COMPANION");

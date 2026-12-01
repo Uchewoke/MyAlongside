@@ -17,7 +17,7 @@ import { prisma } from "../../lib/prisma";
 import { writeAuditLogTx } from "../../lib/audit";
 import { getMonetizationConfig, isFeatureEnabled } from "../../lib/platform-settings";
 import { BillingError, addMonths } from "./billing.service";
-import { getUserEntitlements } from "./entitlements";
+import { allowanceResetDue, getUserEntitlements } from "./entitlements";
 import { getVideoProvider, newRoomName } from "./video-provider";
 
 const CANCEL_FREE_HOURS = 24;
@@ -71,7 +71,7 @@ export async function getAvailability(viewerId: string, mentorId: string) {
 /** Monthly allowance roll for non-Stripe Guide seats (Stripe seats roll on the invoice period). */
 async function rollAllowanceIfDue(tx: Tx, subscriptionId: string, now: Date) {
   const sub = await tx.subscription.findUniqueOrThrow({ where: { id: subscriptionId } });
-  if (sub.source !== "STRIPE" && now >= addMonths(sub.allowancePeriodStart, 1)) {
+  if (allowanceResetDue(sub, now)) {
     let start = sub.allowancePeriodStart;
     while (now >= addMonths(start, 1)) start = addMonths(start, 1);
     return tx.subscription.update({ where: { id: sub.id }, data: { liveSessionsUsed: 0, allowancePeriodStart: start } });

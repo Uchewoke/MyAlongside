@@ -15,6 +15,7 @@ import { withRls, SYSTEM, adminCtx, type Tx } from "../../lib/rls";
 import { writeAuditLogTx } from "../../lib/audit";
 import { getMonetizationConfig } from "../../lib/platform-settings";
 import { generateCode, normalizeCode, sha256Hex, encryptField, decryptField } from "../../lib/secure-crypto";
+import { addMonths } from "../../lib/dates";
 import { findActivePrice } from "./catalog";
 import { isSubscriptionLive, loadSubscriptions } from "./entitlements";
 import { sendNotificationEmail } from "../email.service";
@@ -25,14 +26,7 @@ export class BillingError extends Error {
   }
 }
 
-export function addMonths(date: Date, months: number): Date {
-  const d = new Date(date.getTime());
-  const day = d.getUTCDate();
-  d.setUTCMonth(d.getUTCMonth() + months);
-  // Clamp (Jan 31 + 1 month → Feb 28/29, not Mar 3).
-  if (d.getUTCDate() < day) d.setUTCDate(0);
-  return d;
-}
+export { addMonths };
 
 export function monthKey(date: Date): string {
   return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`;

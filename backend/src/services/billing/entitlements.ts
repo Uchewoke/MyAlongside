@@ -9,6 +9,7 @@
 
 import type { MonetizationConfig, PlanCode, PlanEntitlements } from "../../config/monetization";
 import { getMonetizationConfig, isFeatureEnabled } from "../../lib/platform-settings";
+import { addMonths } from "../../lib/dates";
 import { prisma } from "../../lib/prisma";
 import { withRls, SYSTEM, type Tx } from "../../lib/rls";
 
@@ -85,6 +86,15 @@ export function isSubscriptionLive(sub: SubscriptionLike, now: Date): boolean {
   return true;
 }
 
+/**
+ * Non-Stripe seats get a new live-session allowance every month. (Stripe seats
+ * reset on their invoice instead.) Booking saves the reset; reads must apply
+ * the same rule so the remaining count isn't last month's.
+ */
+export function allowanceResetDue(sub: { source: string; allowancePeriodStart: Date }, now: Date): boolean {
+  return sub.source !== "STRIPE" && now >= addMonths(sub.allowancePeriodStart, 1);
+}
+
 /** Pick the best live subscription (Guide beats Companion beats nothing). */
 export function pickBestSubscription(subs: SubscriptionLike[], now: Date): SubscriptionLike | null {
   const live = subs.filter((s) => isSubscriptionLive(s, now));
@@ -107,7 +117,7 @@ export function resolveEntitlements(input: {
   const best = pickBestSubscription(input.subscriptions, now);
   if (best) {
     const entitlements = input.config.pricing.plans[best.planCode].entitlements;
-    const used = best.liveSessionsUsed;
+    const used = allowanceResetDue(best, now) ? 0 : best.liveSessionsUsed;
     return {
       plan: best.planCode,
       entitlements,

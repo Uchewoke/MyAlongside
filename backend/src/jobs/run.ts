@@ -66,10 +66,11 @@ async function journeyPassPrompts(now: Date) {
     if (now.getTime() - s.currentPeriodStart.getTime() < promptMs) continue;
     const user = await prisma.user.findUnique({ where: { id: s.userId }, select: { email: true } });
     if (user) {
-      await sendNotificationEmail(user.email, "Your Journey Pass ends soon", [
+      const sentOk = await sendNotificationEmail(user.email, "Your Journey Pass ends soon", [
         `Your 90-day Journey Pass ends on ${s.currentPeriodEnd.toDateString()}. It won't renew automatically.`,
         "If you'd like to keep talking with your mentor, you can continue on Companion at the price that fits you.",
       ], { label: "Keep going", url: `${FRONTEND_URL}/pricing` });
+      if (!sentOk) continue; // not marked as sent, so the next run tries again
     }
     await withRls(SYSTEM, (tx) => tx.subscription.update({ where: { id: s.id }, data: { renewalPromptSentAt: now } }));
     sent++;

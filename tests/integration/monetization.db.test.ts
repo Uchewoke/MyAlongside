@@ -1168,6 +1168,26 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
   });
 
   describe("Copilot review: failed emails are retried", () => {
+    it("the Journey Pass prompt is only marked sent once it's accepted", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const { JOBS } = await import("../../backend/src/jobs/run");
+      const seeker = await user("SEEKER");
+      const sub = await withRls(SYSTEM, async (tx: any) => {
+        const plan = await tx.plan.findUniqueOrThrow({ where: { code: "JOURNEY_PASS" } });
+        return tx.subscription.create({
+          data: { userId: seeker.id, planId: plan.id, status: "ACTIVE", source: "JOURNEY_PASS", currentPeriodStart: new Date(Date.now() - 81 * 86_400_000), currentPeriodEnd: new Date(Date.now() + 9 * 86_400_000) },
+        });
+      });
+      const markedAt = async () => (await withRls(SYSTEM, (tx: any) => tx.subscription.findUnique({ where: { id: sub.id } }))).renewalPromptSentAt;
+
+      await withEmail(() => false, () => JOBS.nightly(new Date()));
+      expect(await markedAt()).toBeNull();
+
+      const mine = (await withEmail(() => true, () => JOBS.nightly(new Date()))).filter((e) => e.to === seeker.email);
+      expect(mine).toHaveLength(1);
+      expect(await markedAt()).not.toBeNull();
+    });
+
     it("a credential-expiry warning is only marked sent once it's accepted", async () => {
       const { withRls, SYSTEM } = M.rls;
       const mentor = await user("MENTOR");

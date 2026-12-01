@@ -88,12 +88,11 @@ export interface MatchingPolicy {
 }
 
 export async function matchingPolicyFor(entitlements: PlanEntitlements): Promise<MatchingPolicy> {
-  const [pricing, credentialing, config] = await Promise.all([
-    isFeatureEnabled("pricing_v2"),
-    isFeatureEnabled("credentialing_v2"),
-    getMonetizationConfig(),
-  ]);
-  return { enforced: pricing && credentialing, entitlements, config };
+  // Pauses and caps apply as soon as credentialing_v2 is on (it launches
+  // first). Level rules still wait for pricing_v2: until then everyone has the
+  // legacy entitlements, whose minimum mentor level is 0.
+  const [credentialing, config] = await Promise.all([isFeatureEnabled("credentialing_v2"), getMonetizationConfig()]);
+  return { enforced: credentialing, entitlements, config };
 }
 
 /** Filter a mentor id list down to the ones this seeker may match with. */

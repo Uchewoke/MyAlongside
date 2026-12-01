@@ -75,7 +75,7 @@ Everything sits behind three flags, all **off** by default: `pricing_v2`, `crede
 - [ ] Install the systemd timers (see the header of `myalongside-job@.service`).
 
 ### Turn on, in this order
-1. [ ] `credentialing_v2`: lets existing mentors start climbing the ladder. **Decision needed:** existing mentors start at Level 0 (`credentialing.grandfatherLevel`). While `pricing_v2` is also on, unleveled mentors drop out of matching. Give them time to reach Level 1 before step 2, or set a different grandfather level knowingly.
+1. [ ] `credentialing_v2`: lets existing mentors start climbing the ladder. Safety pauses, overdue-recertification pauses and the mentee caps apply to new and reactivated matches from this step. Existing active matches aren't removed, but mentors already at the cap drop out of matching, so check their load first. **Decision needed:** existing mentors start at Level 0 (`credentialing.grandfatherLevel`). While `pricing_v2` is also on, unleveled mentors drop out of matching. Give them time to reach Level 1 before step 2, or set a different grandfather level knowingly.
 2. [ ] `pricing_v2`: set `pricing.trialAnchorDate` to the launch date first, so existing free users get a fresh 30-day trial instead of an instant paywall.
 3. [ ] `mentor_payouts`: once you have Level 2+ mentors and paid mentees. The first payout batch appears on the 5th. Earnings are held 30 days, so month M's per-mentee pay lands around the 5th of M+2.
 

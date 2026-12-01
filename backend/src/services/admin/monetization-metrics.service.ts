@@ -7,6 +7,7 @@ import { prisma } from "../../lib/prisma";
 import { withRls, adminCtx } from "../../lib/rls";
 import { getMonetizationConfig } from "../../lib/platform-settings";
 import { monthKey, monthRange, monthsGiftedInMonth, poolBalanceCents } from "../billing/billing.service";
+import { endedTrialSignupRange } from "../billing/entitlements";
 import { previousMonth } from "../payouts/earnings.service";
 import { MENTOR_LEVEL_NAMES } from "../../config/monetization";
 
@@ -43,12 +44,16 @@ export async function monetizationMetrics(adminId: string, now = new Date()) {
     }
 
     // Trial → paid: users whose 30-day trial ended in the last 30 days, and how many have ever paid.
-    const cohortEnd = new Date(now.getTime() - config.pricing.trialDays * 86_400_000);
-    const cohortStart = new Date(cohortEnd.getTime() - 30 * 86_400_000);
-    const cohort = await tx.user.findMany({ where: { role: "SEEKER", createdAt: { gte: cohortStart, lt: cohortEnd } }, select: { id: true } });
-    const converted = cohort.length
-      ? await tx.subscription.groupBy({ by: ["userId"], where: { userId: { in: cohort.map((u: any) => u.id) }, source: { in: ["STRIPE", "JOURNEY_PASS"] } } })
-      : [];
+    const signupRange = endedTrialSignupRange(config, now);
+    const cohort = signupRange ? await tx.user.findMany({ where: { role: "SEEKER", createdAt: signupRange }, select: { id: true } }) : [];
+    // After launch the cohort can be every existing user, so stay well under
+    // Postgres's bind-parameter limit.
+    let converted = 0;
+    for (let i = 0; i < cohort.length; i += 5000) {
+      const userIds = cohort.slice(i, i + 5000).map((u: any) => u.id);
+      const paying = await tx.subscription.groupBy({ by: ["userId"], where: { userId: { in: userIds }, source: { in: ["STRIPE", "JOURNEY_PASS"] } } });
+      converted += paying.length;
+    }
 
     const levels = await tx.mentorCredentialProfile.groupBy({ by: ["level"], _count: { _all: true } });
     const mentorsByLevel = Object.fromEntries([0, 1, 2, 3].map((l) => [MENTOR_LEVEL_NAMES[l], (levels as any[]).find((x) => x.level === l)?._count._all ?? 0]));
@@ -80,7 +85,7 @@ export async function monetizationMetrics(adminId: string, now = new Date()) {
       mrrByPlanCents: mrrByPlan,
       activeByPlanAndSource,
       chooseYourPriceMix,
-      trialToPaid: { cohortSize: cohort.length, converted: converted.length, rate: cohort.length ? converted.length / cohort.length : null },
+      trialToPaid: { cohortSize: cohort.length, converted, rate: cohort.length ? converted / cohort.length : null },
       scholarships: { poolBalanceCents: pool, monthsGiftedThisMonth: giftedThisMonth, monthsGiftedAllTime: giftedAll._sum.months ?? 0, pending: pendingScholarships, since: thisStart.toISOString() },
       mentorsByLevel,
       avgActiveMenteesPerMentor: Math.round(avgActiveMenteesPerMentor * 10) / 10,

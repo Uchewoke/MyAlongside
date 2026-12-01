@@ -64,6 +64,20 @@ export function trialEndsAt(userCreatedAt: Date, config: MonetizationConfig): Da
   return new Date(start.getTime() + config.pricing.trialDays * 86_400_000);
 }
 
+/**
+ * Signup dates whose trial (per trialEndsAt, including the launch anchor)
+ * ended in the `windowDays` before `now`. Null when no trial could have.
+ */
+export function endedTrialSignupRange(config: MonetizationConfig, now: Date, windowDays = 30): { gte?: Date; lt: Date } | null {
+  const startedBefore = new Date(now.getTime() - config.pricing.trialDays * 86_400_000);
+  const startedFrom = new Date(startedBefore.getTime() - windowDays * 86_400_000);
+  const anchor = config.pricing.trialAnchorDate ? new Date(config.pricing.trialAnchorDate) : null;
+  // Everyone who signed up before the anchor started their trial on it.
+  if (anchor && anchor >= startedBefore) return null;
+  if (anchor && anchor >= startedFrom) return { lt: startedBefore };
+  return { gte: startedFrom, lt: startedBefore };
+}
+
 export function isSubscriptionLive(sub: SubscriptionLike, now: Date): boolean {
   if (!ACCESS_STATUSES.has(sub.status)) return false;
   if (sub.currentPeriodEnd <= now) return false;

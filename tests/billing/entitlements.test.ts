@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_MONETIZATION_CONFIG, type MonetizationConfig } from "../../backend/src/config/monetization";
-import { LEGACY_ENTITLEMENTS, resolveEntitlements, trialEndsAt, type SubscriptionLike } from "../../backend/src/services/billing/entitlements";
+import { endedTrialSignupRange, LEGACY_ENTITLEMENTS, resolveEntitlements, trialEndsAt, type SubscriptionLike } from "../../backend/src/services/billing/entitlements";
 import { mentorIneligibleReason } from "../../backend/src/services/matching/eligibility";
 import { deepMerge } from "../../backend/src/lib/platform-settings";
 
@@ -81,6 +81,20 @@ describe("entitlements", () => {
 
   it("the best live plan wins (Guide over Companion)", () => {
     expect(resolve([sub({ id: "c" }), sub({ id: "g", planCode: "GUIDE" })]).subscriptionId).toBe("g");
+  });
+});
+
+describe("trial conversion cohort", () => {
+  it.each([null, 5, 30, 31, 45, 60, 61, 200])("matches users whose real trial ended in the last 30 days (anchor %s days ago)", (anchorDaysAgo) => {
+    const cfg = deepMerge(config, { pricing: { trialAnchorDate: anchorDaysAgo === null ? null : daysAgo(anchorDaysAgo).toISOString() } });
+    const range = endedTrialSignupRange(cfg, now);
+    for (let d = 0; d <= 400; d++) {
+      const createdAt = daysAgo(d);
+      const end = trialEndsAt(createdAt, cfg);
+      const expected = end >= daysAgo(30) && end < now;
+      const actual = range !== null && createdAt < range.lt && (!range.gte || createdAt >= range.gte);
+      expect(actual, `signed up ${d} days ago`).toBe(expected);
+    }
   });
 });
 

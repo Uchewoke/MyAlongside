@@ -1079,6 +1079,36 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
 
   // ── Credential expiry ───────────────────────────────────────────────────────
 
+  describe("Copilot review: activating matches", () => {
+    it("two activations racing for a mentor's last seat: exactly one wins", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const { updateMatchStatus } = await import("../../backend/src/controllers/match.controller");
+      const { DEFAULT_MONETIZATION_CONFIG } = await import("../../backend/src/config/monetization");
+      const cap = DEFAULT_MONETIZATION_CONFIG.payouts.caps.companionMentees;
+      const mentor = await user("MENTOR");
+      await withRls(SYSTEM, (tx: any) => tx.mentorCredentialProfile.create({ data: { userId: mentor.id, level: 2 } }));
+      for (let i = 0; i < cap - 1; i++) {
+        const s = await user("SEEKER");
+        await M.prisma.match.create({ data: { seekerId: s.id, mentorId: mentor.id, status: "ACTIVE", activatedAt: new Date() } });
+      }
+      const pending = [];
+      for (let i = 0; i < 2; i++) {
+        const s = await user("SEEKER"); // new accounts are in their free trial
+        pending.push(await M.prisma.match.create({ data: { seekerId: s.id, mentorId: mentor.id, status: "PENDING" } }));
+      }
+      const activate = async (m: any) => {
+        const out: any = { status: 200 };
+        const res: any = { status: (c: number) => ((out.status = c), res), json: (b: any) => (out.body = b) };
+        await updateMatchStatus({ params: { id: m.id }, body: { status: "ACTIVE" }, auth: { sub: mentor.id, role: "MENTOR", jti: "j" } } as any, res);
+        return out;
+      };
+      const results = await Promise.all(pending.map(activate));
+      expect(results.map((r) => r.status).sort()).toEqual([200, 403]);
+      expect(results.find((r) => r.status === 403).body.code).toBe("AT_CAPACITY");
+      expect(await M.prisma.match.count({ where: { mentorId: mentor.id, status: "ACTIVE" } })).toBe(cap);
+    });
+  });
+
   describe("credential expiry", () => {
     it("downgrades a Credentialed Guide to Level 2 and hands Guide mentees off gracefully", async () => {
       const { withRls, SYSTEM } = M.rls;

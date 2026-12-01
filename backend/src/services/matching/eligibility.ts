@@ -13,7 +13,7 @@
 
 import type { MonetizationConfig, PlanEntitlements } from "../../config/monetization";
 import { prisma } from "../../lib/prisma";
-import { withRls, SYSTEM } from "../../lib/rls";
+import { withRls, SYSTEM, type Tx } from "../../lib/rls";
 import { getMonetizationConfig, isFeatureEnabled } from "../../lib/platform-settings";
 
 export interface MentorEligibilityInput {
@@ -41,15 +41,20 @@ export function mentorIneligibleReason(
   return null;
 }
 
-/** Level + pause state + current load for a set of mentors. */
-export async function loadMentorEligibility(mentorIds: string[]): Promise<Map<string, MentorEligibilityInput>> {
+/**
+ * Level + pause state + current load for a set of mentors. Pass a SYSTEM `tx`
+ * to read inside a caller's transaction (e.g. while holding a capacity lock)
+ * without needing a second pool connection.
+ */
+export async function loadMentorEligibility(mentorIds: string[], tx?: Tx): Promise<Map<string, MentorEligibilityInput>> {
+  const asSystem = <T>(fn: (t: Tx) => Promise<T>): Promise<T> => (tx ? fn(tx) : withRls(SYSTEM, fn));
   const out = new Map<string, MentorEligibilityInput>();
   if (mentorIds.length === 0) return out;
-  const profiles = await withRls(SYSTEM, (tx) => tx.mentorCredentialProfile.findMany({ where: { userId: { in: mentorIds } } }));
+  const profiles = await asSystem((t) => t.mentorCredentialProfile.findMany({ where: { userId: { in: mentorIds } } }));
   const byUser = new Map(profiles.map((p: any) => [p.userId, p]));
 
   // Active load per mentor: ACTIVE matches whose seeker holds a live Guide plan count as Guide.
-  const matches = await prisma.match.findMany({
+  const matches = await (tx ?? prisma).match.findMany({
     where: { mentorId: { in: mentorIds }, status: "ACTIVE" },
     select: { mentorId: true, seekerId: true },
   });
@@ -57,8 +62,8 @@ export async function loadMentorEligibility(mentorIds: string[]): Promise<Map<st
   const guideSeekers = new Set<string>();
   if (seekerIds.length) {
     const now = new Date();
-    const subs = await withRls(SYSTEM, (tx) =>
-      tx.subscription.findMany({
+    const subs = await asSystem((t) =>
+      t.subscription.findMany({
         where: { userId: { in: seekerIds }, status: { in: ["ACTIVE", "PAST_DUE", "TRIALING"] }, currentPeriodEnd: { gt: now }, plan: { code: "GUIDE" } },
         select: { userId: true },
       })

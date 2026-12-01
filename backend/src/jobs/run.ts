@@ -99,13 +99,23 @@ async function sessionReminders(now: Date) {
     const hours = (s.startsAt.getTime() - now.getTime()) / 3_600_000;
     const field = hours <= 1.5 ? "reminder1hSentAt" : hours <= 25 ? "reminder24hSentAt" : null;
     if (!field || s[field]) continue;
-    const users = await prisma.user.findMany({ where: { id: { in: [s.menteeId, s.mentorId] } }, select: { email: true } });
+    const sentToField = field === "reminder1hSentAt" ? "reminder1hSentTo" : "reminder24hSentTo";
+    const users = await prisma.user.findMany({ where: { id: { in: [s.menteeId, s.mentorId] } }, select: { id: true, email: true } });
+    let failed = false;
     for (const u of users) {
-      await sendNotificationEmail(u.email, `Reminder: live session ${field === "reminder1hSentAt" ? "in about an hour" : "tomorrow"}`, [
+      if (s[sentToField].includes(u.id)) continue; // emailed by an earlier run
+      // "Coming up", not "tomorrow": a retry can go out on the day itself.
+      const sentOk = await sendNotificationEmail(u.email, `Reminder: live session ${field === "reminder1hSentAt" ? "in about an hour" : "coming up"}`, [
         `Your ${s.mode.toLowerCase()} session starts at ${s.startsAt.toUTCString()}.`,
         "MyAlongside mentors offer peer support from lived experience. This is not a substitute for professional care. In crisis, call or text 988 or call 911.",
       ], { label: "Open your session", url: `${FRONTEND_URL}/sessions` });
+      if (!sentOk) {
+        failed = true;
+        continue;
+      }
+      await withRls(SYSTEM, (tx) => tx.liveSession.update({ where: { id: s.id }, data: { [sentToField]: { push: u.id } } }));
     }
+    if (failed) continue; // the next run retries only whoever wasn't emailed
     await withRls(SYSTEM, (tx) => tx.liveSession.update({ where: { id: s.id }, data: { [field]: now } }));
     sent++;
   }

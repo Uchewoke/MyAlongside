@@ -1168,6 +1168,30 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
   });
 
   describe("Copilot review: failed emails are retried", () => {
+    it("a session reminder retries only the person whose email failed", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const { JOBS } = await import("../../backend/src/jobs/run");
+      const mentor = await user("MENTOR");
+      const mentee = await user("SEEKER");
+      const gp = await price("g1999remind", "GUIDE", 1999);
+      const session = await withRls(SYSTEM, async (tx: any) => {
+        const sub = await tx.subscription.create({ data: { userId: mentee.id, planId: gp.planId, status: "ACTIVE", source: "STRIPE", currentPeriodStart: new Date(), currentPeriodEnd: new Date(Date.now() + 2e9) } });
+        return tx.liveSession.create({ data: { menteeId: mentee.id, mentorId: mentor.id, subscriptionId: sub.id, startsAt: new Date(Date.now() + 10 * 3_600_000), mode: "VIDEO" } });
+      });
+      const row = () => withRls(SYSTEM, (tx: any) => tx.liveSession.findUnique({ where: { id: session.id } }));
+      const mine = (emails: { to: string }[]) => emails.map((e) => e.to).filter((to) => to === mentor.email || to === mentee.email);
+
+      const first = await withEmail((to) => to !== mentee.email, () => JOBS.hourly(new Date()));
+      expect(mine(first)).toEqual([mentor.email]);
+      expect((await row()).reminder24hSentAt).toBeNull();
+
+      const second = await withEmail(() => true, () => JOBS.hourly(new Date()));
+      expect(mine(second)).toEqual([mentee.email]);
+      expect((await row()).reminder24hSentAt).not.toBeNull();
+
+      expect(mine(await withEmail(() => true, () => JOBS.hourly(new Date())))).toEqual([]);
+    });
+
     it("the Journey Pass prompt is only marked sent once it's accepted", async () => {
       const { withRls, SYSTEM } = M.rls;
       const { JOBS } = await import("../../backend/src/jobs/run");

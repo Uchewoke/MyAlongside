@@ -901,6 +901,9 @@ model LiveSession {
   countsAgainstAllowance Boolean           @default(true)
   reminder24hSentAt      DateTime?
   reminder1hSentAt       DateTime?
+  /// User ids already emailed, so retrying one failed reminder never re-sends the other.
+  reminder24hSentTo      String[]          @default([])
+  reminder1hSentTo       String[]          @default([])
   createdAt              DateTime          @default(now())
   updatedAt              DateTime          @updatedAt
 

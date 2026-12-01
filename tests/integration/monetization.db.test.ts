@@ -1109,6 +1109,40 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
     });
   });
 
+  describe("Copilot review: recertification uses current training", () => {
+    it("a recent pass of an outdated module version doesn't renew the mentor", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const mentor = await user("MENTOR");
+      const mod = await withRls(SYSTEM, (tx: any) =>
+        tx.trainingModule.create({ data: { key: id("core-v2"), title: "Core", tier: "CORE", lessons: [], quiz: [], version: 2 } })
+      );
+      try {
+        await withRls(SYSTEM, async (tx: any) => {
+          await tx.mentorCredentialProfile.create({ data: { userId: mentor.id, level: 1, recertDueAt: new Date(Date.now() - 86_400_000) } });
+          await tx.backgroundCheck.create({ data: { userId: mentor.id, provider: "mock", status: "CLEAR", isRecheck: true } });
+          const core = await tx.trainingModule.findMany({ where: { tier: "CORE", active: true } });
+          for (const m of core) {
+            await tx.trainingCompletion.create({
+              data: { userId: mentor.id, moduleId: m.id, moduleVersion: m.id === mod.id ? 1 : m.version, scorePercent: 100, passed: true },
+            });
+          }
+        });
+        const paused = async () => (await withRls(SYSTEM, (tx: any) => tx.mentorCredentialProfile.findUnique({ where: { userId: mentor.id } }))).recertPaused;
+
+        await M.credJobs.recertificationJob();
+        expect(await paused()).toBe(true);
+
+        await withRls(SYSTEM, (tx: any) =>
+          tx.trainingCompletion.update({ where: { userId_moduleId: { userId: mentor.id, moduleId: mod.id } }, data: { moduleVersion: 2 } })
+        );
+        await M.credJobs.recertificationJob();
+        expect(await paused()).toBe(false);
+      } finally {
+        await withRls(SYSTEM, (tx: any) => tx.trainingModule.update({ where: { id: mod.id }, data: { active: false } }));
+      }
+    });
+  });
+
   describe("credential expiry", () => {
     it("downgrades a Credentialed Guide to Level 2 and hands Guide mentees off gracefully", async () => {
       const { withRls, SYSTEM } = M.rls;

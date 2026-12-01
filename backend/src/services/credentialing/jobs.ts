@@ -91,10 +91,16 @@ export async function recertificationJob(now = new Date()) {
   let renewed = 0;
   for (const p of due) {
     await withRls(SYSTEM, async (tx) => {
-      const core = await tx.trainingModule.findMany({ where: { tier: "CORE", active: true }, select: { id: true } });
-      const fresh = await tx.trainingCompletion.count({ where: { userId: p.userId, passed: true, completedAt: { gte: windowStart }, moduleId: { in: core.map((c: any) => c.id) } } });
+      const core = await tx.trainingModule.findMany({ where: { tier: "CORE", active: true }, select: { id: true, version: true } });
+      const passes = await tx.trainingCompletion.findMany({
+        where: { userId: p.userId, passed: true, completedAt: { gte: windowStart }, moduleId: { in: core.map((c: any) => c.id) } },
+        select: { moduleId: true, moduleVersion: true },
+      });
+      // Only a pass at the module's current version counts (same rule as the ladder).
+      const versionPassed = new Map(passes.map((c: any) => [c.moduleId, c.moduleVersion]));
+      const refresherDone = core.every((c: any) => versionPassed.get(c.id) === c.version);
       const bg = await tx.backgroundCheck.count({ where: { userId: p.userId, status: "CLEAR", updatedAt: { gte: windowStart } } });
-      if (fresh >= core.length && bg > 0) {
+      if (refresherDone && bg > 0) {
         const next = nextRecertDue(p.recertDueAt!, now, config.credentialing.recertificationMonths);
         await tx.mentorCredentialProfile.update({ where: { id: p.id }, data: { recertDueAt: next, recertPaused: false } });
         await writeAuditLogTx(tx, { action: "CREDENTIAL_RECERTIFIED", resource: "MentorCredentialProfile", resourceId: p.userId });

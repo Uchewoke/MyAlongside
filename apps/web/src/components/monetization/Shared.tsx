@@ -52,7 +52,8 @@ export function EscalateButton({ matchId }: { matchId: string }) {
   // focus to the Escalate button. Focus starts on the heading so screen
   // readers go straight into the crisis information.
   function openDialog() {
-    if (state !== "sending") setState("idle"); // a later emergency can be escalated too
+    if (state === "sent") setNote(""); // don't attach an old note to a new emergency
+    if (state !== "sending") setState("idle");
     dialogRef.current?.showModal();
     titleRef.current?.focus();
   }

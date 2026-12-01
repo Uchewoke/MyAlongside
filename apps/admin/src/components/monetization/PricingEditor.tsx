@@ -9,7 +9,7 @@ export function PricingEditor() {
   const { busy, message, run } = useAction(async () => {
     await Promise.all([catalog.reload(), settings.reload()]);
   });
-  const [form, setForm] = useState({ plan: "COMPANION", kind: "SUBSCRIPTION", amount: "5.99", interval: "MONTH", label: "", pickable: false, replaces: "" });
+  const [form, setForm] = useState({ plan: "COMPANION", kind: "SUBSCRIPTION", amount: "5.99", interval: "MONTH", label: "", months: "1", pickable: false, replaces: "" });
   const [override, setOverride] = useState<string | null>(null);
 
   const createPrice = () =>
@@ -24,6 +24,7 @@ export function PricingEditor() {
             interval: form.interval,
             label: form.label || `$${form.amount}`,
             pickable: form.pickable,
+            ...(form.kind === "GIFT" ? { months: Number(form.months) } : {}),
             ...(form.replaces ? { replacesLookupKey: form.replaces } : {}),
           },
         }),
@@ -72,15 +73,22 @@ export function PricingEditor() {
         </p>
         <div className="grid gap-3 md:grid-cols-4">
           <Field label="Plan">
-            <select className={inputClass} value={form.plan} onChange={(e) => setForm({ ...form, plan: e.target.value })}>
+            <select className={inputClass} value={form.plan} disabled={form.kind === "GIFT"} onChange={(e) => setForm({ ...form, plan: e.target.value })}>
               {["COMPANION", "GUIDE", "JOURNEY_PASS"].map((p) => <option key={p}>{p}</option>)}
             </select>
           </Field>
           <Field label="Kind">
-            <select className={inputClass} value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value, interval: e.target.value === "SUBSCRIPTION" ? "MONTH" : "ONE_TIME" })}>
+            <select className={inputClass} value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value, interval: e.target.value === "SUBSCRIPTION" ? "MONTH" : "ONE_TIME", ...(e.target.value === "GIFT" ? { plan: "COMPANION" } : {}) })}>
               {["SUBSCRIPTION", "GIFT", "PASS"].map((p) => <option key={p}>{p}</option>)}
             </select>
           </Field>
+          {form.kind === "GIFT" && (
+            <Field label="Gift length (months)">
+              <select className={inputClass} value={form.months} onChange={(e) => setForm({ ...form, months: e.target.value })}>
+                {["1", "3", "6"].map((m) => <option key={m}>{m}</option>)}
+              </select>
+            </Field>
+          )}
           <Field label="Amount (USD)">
             <input className={inputClass} value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} inputMode="decimal" />
           </Field>

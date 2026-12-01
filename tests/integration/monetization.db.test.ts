@@ -1234,6 +1234,32 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
     });
   });
 
+  describe("Copilot review: admin gift prices", () => {
+    it("need a supported length, and can only replace a gift of the same length", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const admin = await import("../../backend/src/services/admin/catalog-admin.service");
+      const create = vi.fn(async () => ({ id: `price_${crypto.randomUUID()}` }));
+      (stripe as any).prices = { create };
+      const gift = (over: object) => admin.createPrice("adminA", { plan: "COMPANION", kind: "GIFT", amountCents: 1500, interval: "ONE_TIME", label: "gift", ...over } as any);
+
+      await expect(gift({})).rejects.toThrow(/gift length/);
+      await expect(gift({ months: 2 })).rejects.toThrow(/gift length/);
+      await expect(gift({ months: 3, plan: "GUIDE" })).rejects.toThrow(/Companion/);
+      expect(create).not.toHaveBeenCalled(); // nothing left behind in Stripe
+
+      const old = await gift({ months: 3 });
+      expect(old.months).toBe(3);
+      await expect(gift({ months: 1, replacesLookupKey: old.lookupKey })).rejects.toThrow(/same length/);
+      await expect(gift({ months: 3, replacesLookupKey: "missing" })).rejects.toThrow(/wasn't found/);
+      expect(create).toHaveBeenCalledTimes(1);
+
+      const replacement = await gift({ months: 3, replacesLookupKey: old.lookupKey });
+      const rows = await withRls(SYSTEM, (tx: any) => tx.priceOption.findMany({ where: { id: { in: [old.id, replacement.id] } } }));
+      expect(rows.find((r: any) => r.id === old.id).active).toBe(false);
+      expect(rows.find((r: any) => r.id === replacement.id)).toMatchObject({ active: true, months: 3 });
+    });
+  });
+
   describe("credential expiry", () => {
     it("downgrades a Credentialed Guide to Level 2 and hands Guide mentees off gracefully", async () => {
       const { withRls, SYSTEM } = M.rls;

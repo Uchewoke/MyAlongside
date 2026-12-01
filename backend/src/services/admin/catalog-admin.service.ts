@@ -97,8 +97,23 @@ export async function createPrice(adminId: string, input: NewPriceInput) {
   if (input.kind !== "SUBSCRIPTION" && input.interval !== "ONE_TIME") throw new AdminError("Gifts and passes are one-time prices.");
   const config = await getMonetizationConfig();
 
+  // Gift checkout finds prices by month count and always grants Companion.
+  if (input.kind === "GIFT") {
+    if (input.plan !== "COMPANION") throw new AdminError("Gifts are only available for Companion.");
+    const allowed = config.pricing.prices.filter((p) => p.kind === "GIFT").map((p) => p.months);
+    if (!input.months || !allowed.includes(input.months)) throw new AdminError(`Choose the gift length: ${allowed.join(", ")} months.`);
+  }
+
   const plan = await withRls(adminCtx(adminId), (tx) => tx.plan.findUnique({ where: { code: input.plan } }));
   if (!plan) throw new AdminError("Plan not found.", 404);
+  // Check the replacement before creating anything in Stripe.
+  if (input.replacesLookupKey) {
+    const old = await withRls(adminCtx(adminId), (tx) => tx.priceOption.findUnique({ where: { lookupKey: input.replacesLookupKey } }));
+    if (!old) throw new AdminError("The price to replace wasn't found.", 404);
+    if ((old.kind === "GIFT" || input.kind === "GIFT") && (old.kind !== input.kind || old.months !== input.months)) {
+      throw new AdminError("A gift price can only replace a gift price of the same length.");
+    }
+  }
   const productId = input.kind === "GIFT" ? "myalongside_companion_gift" : plan.stripeProductId;
   if (!productId) throw new AdminError("Run scripts/stripe-sync.ts first so the plan has a Stripe product.", 409);
 

@@ -57,7 +57,7 @@ Everything sits behind three flags, all **off** by default: `pricing_v2`, `crede
 
 ### Deploy (flags still off)
 - [ ] Merge, then deploy. `deploy.sh` runs `prisma migrate deploy`. The migration is purely additive, so it's safe with existing data.
-- [ ] `npm run stripe:sync --workspace=backend` in **test mode** first, then live. It's idempotent: it creates the products and prices and maps the legacy $5.99 price to Companion.
+- [ ] `npm run stripe:sync --workspace=backend` with the **test** key against the **staging** database first, then with the **live** key against the **production** database. Never use both keys on one database: the sync stops without changing anything if it finds prices from another Stripe account or mode. It's idempotent: it creates the products and prices and maps the legacy $5.99 price to Companion.
 - [ ] `npm run seed:training --workspace=backend`.
 - [ ] `npx ts-node scripts/backfill-legacy-subscribers.ts --dry-run`, then run it without `--dry-run`. It only reads from Stripe and changes no billing.
 - [ ] In the Stripe dashboard, add these events to the existing webhook endpoint:

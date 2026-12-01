@@ -9,6 +9,8 @@
  * - Prices are found by lookup_key; missing ones are created. Existing Stripe
  *   Prices are NEVER edited. If a config amount changes, give it a new
  *   lookupKey (or use the admin price editor, which does exactly that).
+ * - Test and live mode need separate databases. If the database already maps
+ *   prices this Stripe key can't see, the sync stops before changing anything.
  * - The pre-existing $5.99 "Live Event Access" price (STRIPE_PRICE_LIVE_EVENT)
  *   is mapped to the Companion plan as a legacy PriceOption — existing
  *   subscribers keep their exact billing.
@@ -21,6 +23,7 @@ dotenv.config({ path: path.resolve(process.cwd(), "../.env"), override: false })
 
 import { DEFAULT_MONETIZATION_CONFIG, type PlanCode } from "../src/config/monetization";
 import { getStripe } from "../src/lib/stripe";
+import { assertPricesBelongToThisStripe } from "../src/services/billing/stripe-mapping-check";
 import { withRls, SYSTEM } from "../src/lib/rls";
 import { prisma } from "../src/lib/prisma";
 import { writeAuditLogTx } from "../src/lib/audit";
@@ -69,6 +72,12 @@ async function ensurePrice(productId: string | null, p: (typeof config.pricing.p
 
 async function main() {
   console.log(dbOnly ? "Syncing catalog (DB only)..." : "Syncing catalog to Stripe + DB...");
+
+  // Must run before any write to Stripe or the database.
+  if (!dbOnly) {
+    const mapped = await withRls(SYSTEM, (tx) => tx.priceOption.findMany({ select: { lookupKey: true, stripePriceId: true } }));
+    await assertPricesBelongToThisStripe(getStripe(), mapped);
+  }
 
   const productIds: Record<string, string | null> = {};
   for (const [i, code] of PLAN_ORDER.entries()) {

@@ -1131,6 +1131,51 @@ describe.skipIf(!enabled)("monetization against Postgres (RLS on)", () => {
       expect(results.find((r) => r.status === 403).body.code).toBe("AT_CAPACITY");
       expect(await M.prisma.match.count({ where: { mentorId: mentor.id, status: "ACTIVE" } })).toBe(cap);
     });
+
+    // Doesn't rely on timing: another activation holds the lock and takes the last seat.
+    it("waits for an activation already in progress, then sees the seat is gone", async () => {
+      const { withRls, SYSTEM } = M.rls;
+      const { updateMatchStatus } = await import("../../backend/src/controllers/match.controller");
+      const { DEFAULT_MONETIZATION_CONFIG } = await import("../../backend/src/config/monetization");
+      const cap = DEFAULT_MONETIZATION_CONFIG.payouts.caps.companionMentees;
+      const mentor = await user("MENTOR");
+      await withRls(SYSTEM, (tx: any) => tx.mentorCredentialProfile.create({ data: { userId: mentor.id, level: 2 } }));
+      for (let i = 0; i < cap - 1; i++) {
+        const s = await user("SEEKER");
+        await M.prisma.match.create({ data: { seekerId: s.id, mentorId: mentor.id, status: "ACTIVE", activatedAt: new Date() } });
+      }
+      const [first, second] = [await user("SEEKER"), await user("SEEKER")];
+      const waiting = await M.prisma.match.create({ data: { seekerId: second.id, mentorId: mentor.id, status: "PENDING" } });
+
+      let locked!: () => void;
+      let release!: () => void;
+      const isLocked = new Promise<void>((r) => (locked = r));
+      const released = new Promise<void>((r) => (release = r));
+      const inProgress = withRls(SYSTEM, async (tx: any) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`match-capacity:${mentor.id}`}))`;
+        locked();
+        await released;
+        await tx.match.create({ data: { seekerId: first.id, mentorId: mentor.id, status: "ACTIVE", activatedAt: new Date() } });
+      });
+      await isLocked;
+
+      const out: any = { status: 200 };
+      const res: any = { status: (c: number) => ((out.status = c), res), json: (b: any) => (out.body = b) };
+      let finishedEarly = false;
+      let done = false;
+      const activation = updateMatchStatus({ params: { id: waiting.id }, body: { status: "ACTIVE" }, auth: { sub: mentor.id, role: "MENTOR", jti: "j" } } as any, res).then(() => {
+        done = true;
+      });
+      await Promise.race([activation, new Promise((r) => setTimeout(r, 3000))]);
+      finishedEarly = done;
+      release(); // always, so a failure can't leave the lock held
+      await Promise.all([inProgress, activation]);
+
+      expect(finishedEarly).toBe(false);
+      expect(out.status).toBe(403);
+      expect(out.body.code).toBe("AT_CAPACITY");
+      expect(await M.prisma.match.count({ where: { mentorId: mentor.id, status: "ACTIVE" } })).toBe(cap);
+    });
   });
 
   describe("Copilot review: recertification uses current training", () => {

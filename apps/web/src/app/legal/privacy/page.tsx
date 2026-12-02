@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { POLICY_UPDATE, formatPolicyDate } from "@/lib/policy-update";
 
 export const metadata: Metadata = { title: "Privacy Policy — MyAlongside" };
 
@@ -7,6 +8,27 @@ export default function PrivacyPolicyPage() {
     <>
       <h1>Privacy Policy</h1>
       <p className="lead">Last updated: 26 June 2026</p>
+      <div id="upcoming-changes" className="not-prose my-6 scroll-mt-24 rounded-2xl border border-brand-200 bg-brand-50 p-5 text-sm text-stone-700">
+        <p className="font-semibold text-stone-900">
+          Upcoming change, effective {formatPolicyDate(POLICY_UPDATE.effectiveDate)}
+        </p>
+        <ul className="mt-2 list-disc space-y-1.5 pl-5">
+          <li>
+            Video and voice calls with your mentor, including live Guide sessions, will run through{" "}
+            <strong>Jitsi Meet hosted by 8x8</strong> instead of connecting you directly. Calls happen in private
+            rooms that only you and your mentor can join, using personal links that expire.
+          </li>
+          <li>
+            We will share only the display name shown on the call (&ldquo;Mentee&rdquo; if you&rsquo;ve chosen to
+            stay anonymous).
+          </li>
+          <li>We will keep a record of when you join a call — the time only, never what is said.</li>
+          <li>Calls are still never recorded. Everything else in this policy stays the same.</li>
+        </ul>
+        <p className="mt-3">
+          Questions? Email <strong>myalongside@gmail.com</strong>.
+        </p>
+      </div>
       <p>
         MyAlongside (&ldquo;we&rdquo;, &ldquo;our&rdquo;, or &ldquo;us&rdquo;) is committed to protecting your privacy.
         This policy explains what personal data we collect, why we collect it, and your rights over it.
@@ -69,7 +91,7 @@ export default function PrivacyPolicyPage() {
         <li><strong>Restrict</strong> or object to certain processing</li>
         <li><strong>Withdraw consent</strong> at any time where processing is consent-based</li>
       </ul>
-      <p>To exercise any of these rights, contact us at <strong>privacy@myalongside.com</strong>. We respond within 30 days.</p>
+      <p>To exercise any of these rights, contact us at <strong>myalongside@gmail.com</strong>. We respond within 30 days.</p>
 
       <h2>6. Cookies</h2>
       <p>

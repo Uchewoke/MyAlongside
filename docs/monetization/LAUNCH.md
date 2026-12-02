@@ -72,7 +72,7 @@ Everything sits behind three flags, all **off** by default: `pricing_v2`, `crede
 - [ ] Video (**needed before this deploy, not just before the flags**: chat video calls also use the provider now, and production refuses the public dev fallback): create the Daily (or JaaS) account, set `NEXT_PUBLIC_VIDEO_ORIGINS` for the web build, set `VIDEO_PROVIDER` and its keys, and confirm in the provider dashboard that recording is disabled on your plan. If you need a BAA, check the provider offers one on your plan.
 - [x] Privacy policy updated (24 Nov 2026) to name Jitsi Meet hosted by 8x8.
 - [ ] Have counsel confirm the privacy policy wording, and send the 14-day change notice (email + in-app banner) that the policy promises in section 10, before this ships.
-- [ ] Copy the updated `backend/deploy/nginx/api.myalongside.com.conf` to the server (keep certbot's changes), then run `nginx -t && systemctl reload nginx`. Without it, credential documents over 256 KB are rejected.
+- [ ] Copy the updated `backend/deploy/nginx/api.myalongside.com.conf` to the server (keep certbot's changes), then run `nginx -t && systemctl reload nginx`. Without it, credential documents over 256 KB are rejected, and clients can fake the IP address used in audit logs and rate limits.
 - [ ] Install the systemd timers (see the header of `myalongside-job@.service`).
 
 ### Turn on, in this order

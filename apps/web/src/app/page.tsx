@@ -13,9 +13,13 @@ import {
   Menu,
   X,
   Sparkles,
+  Gift,
+  Ticket,
+  Wallet,
 } from "lucide-react";
 import { useState } from "react";
 import { LIFE_EVENTS } from "@/lib/constants";
+import { useFeatures } from "@/lib/monetization";
 
 // YouTube ID of the hero video (the "About MyAlongside.com" episode).
 const HERO_VIDEO_ID = "tp9W3fWGKsI";
@@ -77,6 +81,40 @@ const HOW_IT_WORKS = [
 
 export default function LandingPage() {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const features = useFeatures();
+  // New links appear only while their feature flag is on (flags off = page unchanged).
+  const pricingHref = features.pricing_v2 ? "/pricing" : "/dashboard/paywall";
+  const waysToJoin = [
+    ...(features.pricing_v2
+      ? [
+          {
+            icon: Gift,
+            title: "Gift a plan",
+            description: "Give someone you love months of support from a mentor who has been there.",
+            href: "/pricing/gift",
+            cta: "Send a gift",
+          },
+          {
+            icon: Ticket,
+            title: "Have a sponsor or gift code?",
+            description: "Your employer, school or a friend may already cover your plan. Redeem your code to start.",
+            href: "/redeem",
+            cta: "Redeem a code",
+          },
+        ]
+      : []),
+    ...(features.mentor_payouts
+      ? [
+          {
+            icon: Wallet,
+            title: "Earn as a mentor",
+            description: "Turn what you lived through into support for others, and get paid as you grow through the Mentor Ladder.",
+            href: "/mentors/earn",
+            cta: "See how pay works",
+          },
+        ]
+      : []),
+  ];
 
   return (
     <div className="min-h-screen bg-stone-50">
@@ -101,9 +139,14 @@ export default function LandingPage() {
             <Link href="#life-events" className="text-sm text-stone-300 hover:text-white transition-colors">
               Life Events
             </Link>
-            <Link href="/dashboard/paywall" className="text-sm text-stone-300 hover:text-white transition-colors">
+            <Link href={pricingHref} className="text-sm text-stone-300 hover:text-white transition-colors">
               Pricing
             </Link>
+            {features.pricing_v2 && (
+              <Link href="/pricing/gift" className="text-sm text-stone-300 hover:text-white transition-colors">
+                Gift a Plan
+              </Link>
+            )}
             <Link href="/company/podcast" className="text-sm text-stone-300 hover:text-white transition-colors">
               Podcast
             </Link>
@@ -147,12 +190,22 @@ export default function LandingPage() {
                 Podcast
               </Link>
               <Link
-                href="/dashboard/paywall"
+                href={pricingHref}
                 className="text-sm text-stone-300"
                 onClick={() => setMobileOpen(false)}
               >
                 Pricing
               </Link>
+              {features.pricing_v2 && (
+                <>
+                  <Link href="/pricing/gift" className="text-sm text-stone-300" onClick={() => setMobileOpen(false)}>
+                    Gift a Plan
+                  </Link>
+                  <Link href="/redeem" className="text-sm text-stone-300" onClick={() => setMobileOpen(false)}>
+                    Redeem a Code
+                  </Link>
+                </>
+              )}
               <hr className="border-white/10" />
               <Link href="/login" className="text-sm text-stone-300">Sign In</Link>
               <Link href="/signup" className="btn-primary text-center text-sm">
@@ -289,7 +342,7 @@ export default function LandingPage() {
           <div className="text-center">
             <div className="flex items-center justify-center gap-3">
               <p className="section-label">Life Events We Cover</p>
-              <Link href="/dashboard/paywall" className="section-label hover:text-brand-600">
+              <Link href={pricingHref} className="section-label hover:text-brand-600">
                 Pricing
               </Link>
             </div>
@@ -325,6 +378,51 @@ export default function LandingPage() {
           </div>
         </div>
       </section>
+
+      {/* ── Plans, gifts, sponsor codes & mentor pay (flag-gated) ── */}
+      {waysToJoin.length > 0 && (
+        <section id="ways-to-join" className="border-b border-stone-100 bg-white py-24">
+          <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+            <div className="text-center">
+              <p className="section-label">More Ways to Join</p>
+              <h2 className="mt-3 text-3xl font-extrabold text-stone-900 sm:text-4xl">
+                Support for you, <span className="text-gradient">or someone you love</span>
+              </h2>
+              {features.pricing_v2 && (
+                <p className="mx-auto mt-4 max-w-xl text-lg text-stone-500">
+                  Start free, then pick the plan that fits.{" "}
+                  <Link href="/pricing" className="font-semibold text-brand-600 hover:text-brand-700">
+                    See plans &amp; pricing
+                  </Link>
+                </p>
+              )}
+            </div>
+            <div
+              className={`mt-14 grid gap-6 ${
+                waysToJoin.length >= 3 ? "sm:grid-cols-3" : waysToJoin.length === 2 ? "sm:grid-cols-2" : "mx-auto max-w-md"
+              }`}
+            >
+              {waysToJoin.map(({ icon: Icon, title, description, href, cta }) => (
+                <Link
+                  key={href}
+                  href={href}
+                  className="card group flex flex-col p-8 transition-all duration-200 hover:-translate-y-1 hover:shadow-card-hover"
+                >
+                  <div className="mb-5 flex h-12 w-12 items-center justify-center rounded-xl bg-brand-gradient shadow-glow">
+                    <Icon className="h-6 w-6 text-white" />
+                  </div>
+                  <h3 className="text-lg font-bold text-stone-900">{title}</h3>
+                  <p className="mt-2 flex-1 text-sm leading-relaxed text-stone-500">{description}</p>
+                  <span className="mt-5 inline-flex items-center gap-1 text-sm font-semibold text-brand-600 group-hover:text-brand-700">
+                    {cta}
+                    <ArrowRight className="h-4 w-4" />
+                  </span>
+                </Link>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* ── Testimonials ── */}
       <section id="stories" className="bg-white py-24">

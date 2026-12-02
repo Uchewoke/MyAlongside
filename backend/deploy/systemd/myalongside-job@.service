@@ -28,7 +28,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/www/myalongside/backend
+ReadWritePaths=/var/www/myalongside/backend /var/lib/myalongside/credential-docs
 
 StandardOutput=journal
 StandardError=journal

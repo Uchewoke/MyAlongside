@@ -84,7 +84,7 @@ export default function PrivacyPolicyPage() {
         <li><strong>Restrict</strong> or object to certain processing</li>
         <li><strong>Withdraw consent</strong> at any time where processing is consent-based</li>
       </ul>
-      <p>To exercise any of these rights, contact us at <strong>privacy@myalongside.com</strong>. We respond within 30 days.</p>
+      <p>To exercise any of these rights, contact us at <strong>myalongside@gmail.com</strong>. We respond within 30 days.</p>
 
       <h2>6. Cookies</h2>
       <p>
@@ -127,7 +127,7 @@ export default function PrivacyPolicyPage() {
 
       <h2>11. Contact</h2>
       <p>
-        <strong>Email:</strong> privacy@myalongside.com<br />
+        <strong>Email:</strong> myalongside@gmail.com<br />
         <strong>Post:</strong> MyAlongside, Data Protection Officer, Alpharetta, USA
       </p>
     </>

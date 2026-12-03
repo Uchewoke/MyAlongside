@@ -1,0 +1,11 @@
+[Unit]
+Description=MyAlongside timer: Payout batch preview (acts only on the payout day)
+
+[Timer]
+OnCalendar=*-*-* 14:00:00 UTC
+Persistent=true
+RandomizedDelaySec=120
+Unit=myalongside-job@payouts.service
+
+[Install]
+WantedBy=timers.target

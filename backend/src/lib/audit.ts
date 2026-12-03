@@ -51,7 +51,15 @@ export type AuditAction =
   | "IMPERSONATION_BLOCKED_ADMIN_ROUTE"
   | "OPS_SNAPSHOT_VIEWED"
   | "OPS_CHAT"
-  | "OPS_BRIEFING";
+  | "OPS_BRIEFING"
+  // pricing_v2 / mentor_payouts / credentialing_v2 — every state change in
+  // billing, payouts and credentialing is logged with one of these prefixes.
+  | `BILLING_${string}`
+  | `PAYOUT_${string}`
+  | `EARNING_${string}`
+  | `CREDENTIAL_${string}`
+  | `SAFETY_${string}`
+  | `SETTINGS_${string}`;
 
 export interface AuditEntry {
   userId?: string;
@@ -65,10 +73,10 @@ export interface AuditEntry {
   afterState?: Record<string, unknown> | null;
 }
 
+// req.ip honors `trust proxy 1` (index.ts): the proxy-verified address. The
+// leftmost X-Forwarded-For entry is client-controlled, so it's never used.
 function extractIp(req: Request): string | undefined {
-  const fwd = req.headers["x-forwarded-for"];
-  if (typeof fwd === "string") return fwd.split(",")[0].trim();
-  return req.socket?.remoteAddress;
+  return req.ip ?? req.socket?.remoteAddress;
 }
 
 /** Extract IP + UA from an Express request for use in audit entries. */

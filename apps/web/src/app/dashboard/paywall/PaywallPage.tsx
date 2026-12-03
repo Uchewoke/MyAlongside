@@ -1,15 +1,23 @@
 "use client";
 
-import { useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, CalendarDays, ShieldCheck } from "lucide-react";
 import { apiFetch } from "@/lib/api-client";
 import { useAuthStore } from "@/store/useAuthStore";
+import { useFeatures } from "@/lib/monetization";
 
 export default function PaywallPage() {
   const { token } = useAuthStore();
   const searchParams = useSearchParams();
   const canceled = searchParams.get("canceled");
+  const router = useRouter();
+  const features = useFeatures();
+
+  // pricing_v2: the new plans live on /pricing. Flag off = this page is unchanged.
+  useEffect(() => {
+    if (features.pricing_v2) router.replace("/pricing");
+  }, [features.pricing_v2, router]);
 
   const [isStartingTrial, setIsStartingTrial] = useState(false);
 

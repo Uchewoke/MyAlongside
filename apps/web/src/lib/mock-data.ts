@@ -22,6 +22,8 @@ export interface MockUser {
   matchExplanation?: string;
   matchedSignals?: string[];
   settings?: PublicProfileSettings;
+  /** credentialing_v2 level + lived-experience badges; absent while the flag is off. */
+  credential?: { level: number; levelName: string; badges: string[] } | null;
 }
 
 export interface MockMessage {

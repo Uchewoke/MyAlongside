@@ -93,6 +93,10 @@ model User {
 
   subscriptionTier SubscriptionTier @default(FREE)
 
+  // pricing_v2 — "Graduate → Mentor" credit bookkeeping.
+  journeyCompletedAt      DateTime?
+  graduateCreditGrantedAt DateTime?
+
   // MFA — mandatory for ADMIN role (enforced in admin-session.controller.ts).
   mfaEnabled     Boolean   @default(false)
   mfaSecret      String? // base32 TOTP secret; only set once, cleared on disable
@@ -173,6 +177,9 @@ model Match {
   matchScore   Int         @default(0)
   status       MatchStatus @default(PENDING)
   initiatorNote String?
+  // Used for mentor-switch pro-rating and caps (credentialing_v2/mentor_payouts).
+  activatedAt  DateTime?
+  endedAt      DateTime?
 
   conversation Conversation?
   createdAt    DateTime @default(now())
@@ -188,6 +195,11 @@ model Conversation {
 
   messages           Message[]
   progressSnapshots  ProgressSnapshot[]
+
+  /// Current chat video room (VIDEO_PROVIDER). Random name; short-lived.
+  callRoomName       String?   @unique
+  callRoomProvider   String?
+  callRoomExpiresAt  DateTime?
 
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
@@ -455,3 +467,730 @@ model Mentee {
   @@map("mentees")
 }
 
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Pricing v2, mentor payouts, credentialing (docs/monetization/PLAN.md)
+//
+// Every table below has Postgres ROW LEVEL SECURITY enabled and FORCED
+// (see migration 20261124000000_monetization_v2). Access them only through
+// withRls() in src/lib/rls.ts — outside it they return zero rows.
+// User ids are plain strings (no FK), like AuditLog: ledgers and credential
+// records must survive account deletion.
+// ══════════════════════════════════════════════════════════════════════════════
+
+enum PlanCode {
+  FIRST_STEPS
+  COMPANION
+  GUIDE
+  JOURNEY_PASS
+}
+
+enum PriceInterval {
+  MONTH
+  YEAR
+  ONE_TIME
+}
+
+enum PriceKind {
+  SUBSCRIPTION
+  GIFT
+  PASS
+}
+
+enum PlanSubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  PAUSED
+  CANCELED
+  EXPIRED
+  INCOMPLETE
+}
+
+enum SubscriptionSource {
+  STRIPE
+  JOURNEY_PASS
+  GIFT
+  SPONSOR
+  SCHOLARSHIP
+}
+
+enum PaymentStatus {
+  PAID
+  REFUNDED
+  DISPUTED
+}
+
+enum GiftCodeStatus {
+  PENDING_PAYMENT
+  ISSUED
+  REDEEMED
+  REFUNDED
+  EXPIRED
+}
+
+enum PoolEntryType {
+  PRICE_SURPLUS
+  DONATION
+  MENTOR_DONATION
+  SCHOLARSHIP_GRANT
+  ADJUSTMENT
+}
+
+enum ScholarshipStatus {
+  PENDING
+  APPROVED
+  DENIED
+}
+
+enum CreditSource {
+  GRADUATE_CREDIT
+  ADMIN
+}
+
+enum LiveSessionMode {
+  VIDEO
+  VOICE
+}
+
+enum LiveSessionStatus {
+  BOOKED
+  COMPLETED
+  CANCELED
+  NO_SHOW_MENTEE
+  NO_SHOW_MENTOR
+  DISPUTED
+}
+
+enum CredentialStepStatus {
+  NOT_STARTED
+  PENDING
+  PASSED
+  FAILED
+  EXPIRED
+}
+
+enum BackgroundCheckStatus {
+  CONSENT_PENDING
+  PENDING
+  CLEAR
+  CONSIDER
+  PRE_ADVERSE_SENT
+  ADVERSE_FINAL
+  CANCELED
+}
+
+enum VerificationStatus {
+  PENDING
+  VERIFIED
+  FAILED
+  CANCELED
+}
+
+enum ExternalCredentialStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+  EXPIRED
+}
+
+enum TrainingTier {
+  CORE
+  ADVANCED
+  LIVE
+}
+
+enum IncidentStatus {
+  REPORTED
+  UNDER_REVIEW
+  SUBSTANTIATED
+  UNSUBSTANTIATED
+}
+
+enum EarningType {
+  COMPANION_ACTIVE
+  GUIDE_ACTIVE
+  GUIDE_SESSION
+  RETENTION_BONUS
+  QUALITY_BONUS
+  ADJUSTMENT
+  CLAWBACK
+}
+
+enum EarningStatus {
+  PENDING
+  AVAILABLE
+  PAID
+  REVERSED
+}
+
+enum PayoutBatchStatus {
+  DRAFT
+  APPROVED
+  EXECUTING
+  COMPLETED
+  FAILED
+}
+
+enum PayoutStatus {
+  PENDING
+  PAID
+  FAILED
+  SKIPPED
+}
+
+// ── Platform settings & webhook idempotency ───────────────────────────────────
+
+/// Admin-editable overrides for config/monetization.ts and feature flags.
+model PlatformSetting {
+  key         String   @id
+  value       Json
+  updatedById String?
+  updatedAt   DateTime @updatedAt
+}
+
+/// One row per processed webhook event (Stripe, Connect, background-check vendor).
+model ProcessedWebhookEvent {
+  id          String   @id
+  provider    String
+  type        String
+  processedAt DateTime @default(now())
+}
+
+// ── Plans & billing ───────────────────────────────────────────────────────────
+
+model Plan {
+  id              String         @id @default(cuid())
+  code            PlanCode       @unique
+  name            String
+  description     String
+  entitlements    Json
+  stripeProductId String?        @unique
+  active          Boolean        @default(true)
+  sortOrder       Int            @default(0)
+  prices          PriceOption[]
+  subscriptions   Subscription[]
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+}
+
+/// Changing an amount creates a new PriceOption (new lookup key, new Stripe
+/// Price) and deactivates the old one. Existing Prices are never edited.
+model PriceOption {
+  id            String         @id @default(cuid())
+  planId        String
+  plan          Plan           @relation(fields: [planId], references: [id])
+  lookupKey     String         @unique
+  kind          PriceKind
+  amountCents   Int
+  interval      PriceInterval
+  label         String
+  durationDays  Int?
+  months        Int?
+  pickable      Boolean        @default(false)
+  isDefault     Boolean        @default(false)
+  isLegacy      Boolean        @default(false)
+  active        Boolean        @default(true)
+  stripePriceId String?        @unique
+  subscriptions Subscription[]
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  @@index([planId, active])
+}
+
+model Subscription {
+  id                   String                 @id @default(cuid())
+  userId               String
+  planId               String
+  plan                 Plan                   @relation(fields: [planId], references: [id])
+  priceOptionId        String?
+  priceOption          PriceOption?           @relation(fields: [priceOptionId], references: [id])
+  status               PlanSubscriptionStatus
+  source               SubscriptionSource
+  stripeSubscriptionId String?                @unique
+  stripeCheckoutId     String?                @unique
+  currentPeriodStart   DateTime
+  currentPeriodEnd     DateTime
+  cancelAtPeriodEnd    Boolean                @default(false)
+  pausedUntil          DateTime?
+  endedAt              DateTime?
+  giftCodeId           String?                @unique
+  sponsorRedemptionId  String?                @unique
+  scholarshipRequestId String?                @unique
+  /// Gift purchaser — a mentor-bought gift seat never counts toward that mentor's earnings.
+  giftPurchaserUserId  String?
+  /// Live-session allowance counter; resets when the billing period rolls.
+  liveSessionsUsed     Int                    @default(0)
+  allowancePeriodStart DateTime               @default(now())
+  /// Journey Pass day-80 prompt bookkeeping.
+  renewalPromptSentAt  DateTime?
+  payments             SubscriptionPayment[]
+  createdAt            DateTime               @default(now())
+  updatedAt            DateTime               @updatedAt
+
+  @@index([userId, status])
+}
+
+/// One row per paid Stripe invoice (or one-time payment). Earnings point at
+/// the payment that funded them so refunds/disputes claw back precisely.
+model SubscriptionPayment {
+  id                    String        @id @default(cuid())
+  subscriptionId        String
+  subscription          Subscription  @relation(fields: [subscriptionId], references: [id])
+  userId                String
+  stripeInvoiceId       String?       @unique
+  stripeChargeId        String?       @unique
+  stripePaymentIntentId String?       @unique
+  amountCents           Int
+  surplusCents          Int           @default(0)
+  periodStart           DateTime
+  periodEnd             DateTime
+  status                PaymentStatus @default(PAID)
+  paidAt                DateTime      @default(now())
+  refundedAt            DateTime?
+
+  @@index([subscriptionId])
+  @@index([userId])
+}
+
+model GiftCode {
+  id                    String         @id @default(cuid())
+  codeHash              String?        @unique
+  codeCiphertext        String?
+  codeHint              String?
+  purchaserUserId       String
+  recipientEmail        String?
+  months                Int
+  amountCents           Int
+  status                GiftCodeStatus @default(PENDING_PAYMENT)
+  stripeCheckoutId      String?        @unique
+  stripePaymentIntentId String?        @unique
+  redeemedByUserId      String?
+  redeemedAt            DateTime?
+  expiresAt             DateTime
+  createdAt             DateTime       @default(now())
+
+  @@index([purchaserUserId])
+}
+
+model Sponsor {
+  id              String        @id @default(cuid())
+  name            String
+  kind            String
+  contactEmail    String?
+  /// SHA-256 of a sponsor report token: counts-only access, no login.
+  reportTokenHash String?       @unique
+  active          Boolean       @default(true)
+  codes           SponsorCode[]
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+}
+
+model SponsorCode {
+  id            String              @id @default(cuid())
+  sponsorId     String
+  sponsor       Sponsor             @relation(fields: [sponsorId], references: [id])
+  code          String              @unique
+  planCode      PlanCode
+  monthsGranted Int
+  seatCount     Int
+  seatsUsed     Int                 @default(0)
+  expiresAt     DateTime
+  active        Boolean             @default(true)
+  redemptions   SponsorRedemption[]
+  createdAt     DateTime            @default(now())
+}
+
+/// Who redeemed: admin/system only. Sponsors only ever see counts.
+model SponsorRedemption {
+  id            String      @id @default(cuid())
+  sponsorCodeId String
+  sponsorCode   SponsorCode @relation(fields: [sponsorCodeId], references: [id])
+  userId        String
+  createdAt     DateTime    @default(now())
+
+  @@unique([sponsorCodeId, userId])
+}
+
+/// Append-only ledger. Balance = SUM(amountCents).
+model ScholarshipPoolEntry {
+  id                   String        @id @default(cuid())
+  type                 PoolEntryType
+  amountCents          Int
+  months               Int           @default(0)
+  sourceUserId         String?
+  paymentId            String?
+  earningEventId       String?
+  scholarshipRequestId String?
+  idempotencyKey       String        @unique
+  note                 String?
+  createdById          String?
+  createdAt            DateTime      @default(now())
+
+  @@index([type, createdAt])
+}
+
+model ScholarshipRequest {
+  id           String            @id @default(cuid())
+  userId       String
+  reason       String
+  status       ScholarshipStatus @default(PENDING)
+  autoApproved Boolean           @default(false)
+  reviewedById String?
+  reviewedAt   DateTime?
+  createdAt    DateTime          @default(now())
+
+  @@index([status])
+  @@index([userId])
+}
+
+model AccountCredit {
+  id                 String       @id @default(cuid())
+  userId             String
+  amountCents        Int
+  source             CreditSource
+  reason             String
+  stripeBalanceTxnId String?      @unique
+  createdById        String?
+  /// PENDING until the Stripe credit is confirmed, then GRANTED. A PENDING row
+  /// survives crashes and is completed by the nightly job.
+  status             String       @default("GRANTED")
+  /// One per grant, e.g. "graduate:<userId>": makes the grant idempotent.
+  idempotencyKey     String?      @unique
+  createdAt          DateTime     @default(now())
+
+  @@index([userId])
+}
+
+// ── Live sessions (Guide) ─────────────────────────────────────────────────────
+
+model MentorAvailability {
+  id          String @id @default(cuid())
+  mentorId    String
+  weekday     Int
+  startMinute Int
+  endMinute   Int
+  timezone    String
+
+  @@index([mentorId])
+}
+
+model LiveSession {
+  id                     String            @id @default(cuid())
+  menteeId               String
+  mentorId               String
+  subscriptionId         String
+  matchId                String?
+  startsAt               DateTime
+  durationMinutes        Int               @default(45)
+  mode                   LiveSessionMode
+  status                 LiveSessionStatus @default(BOOKED)
+  meetingUrl             String?
+  /// Video room (VIDEO_PROVIDER). Random name, never derived from ids; created on first join.
+  videoProvider          String?
+  videoRoomName          String?           @unique
+  actualMinutes          Int?
+  mentorConfirmedAt      DateTime?
+  menteeConfirmedAt      DateTime?
+  autoConfirmAt          DateTime?
+  disputedAt             DateTime?
+  disputeReason          String?
+  canceledAt             DateTime?
+  canceledById           String?
+  countsAgainstAllowance Boolean           @default(true)
+  reminder24hSentAt      DateTime?
+  reminder1hSentAt       DateTime?
+  /// User ids already emailed, so retrying one failed reminder never re-sends the other.
+  reminder24hSentTo      String[]          @default([])
+  reminder1hSentTo       String[]          @default([])
+  createdAt              DateTime          @default(now())
+  updatedAt              DateTime          @updatedAt
+
+  @@index([mentorId, startsAt])
+  @@index([menteeId, startsAt])
+  @@index([status, autoConfirmAt])
+}
+
+// ── Credentialing ─────────────────────────────────────────────────────────────
+
+model MentorCredentialProfile {
+  id                   String    @id @default(cuid())
+  userId               String    @unique
+  level                Int       @default(0)
+  levelGrantedAt       DateTime?
+  levelGrantedById     String?
+  probationStartedAt   DateTime?
+  mentoringMinutes     Int       @default(0)
+  recertDueAt          DateTime?
+  /// Set automatically while a safety incident is under review.
+  matchingPaused       Boolean   @default(false)
+  /// Set by the recertification job while annual recertification is overdue;
+  /// cleared when the mentor recertifies. Independent of incident pauses.
+  recertPaused         Boolean   @default(false)
+  payoutsPaused        Boolean   @default(false)
+  applicationStatement String?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+}
+
+/// One row per ladder requirement per mentor. Keys: src/services/credentialing/ladder.ts.
+model CredentialStep {
+  id         String               @id @default(cuid())
+  userId     String
+  key        String
+  status     CredentialStepStatus @default(NOT_STARTED)
+  reviewerId String?
+  reviewedAt DateTime?
+  vendorRef  String?
+  notes      String?
+  expiresAt  DateTime?
+  createdAt  DateTime             @default(now())
+  updatedAt  DateTime             @updatedAt
+
+  @@unique([userId, key])
+  @@index([key, status])
+}
+
+/// Only vendor ids + status. Never SSNs or report contents.
+model BackgroundCheck {
+  id                   String                @id @default(cuid())
+  userId               String
+  provider             String
+  vendorCandidateId    String?
+  vendorReportId       String?               @unique
+  status               BackgroundCheckStatus @default(CONSENT_PENDING)
+  disclosureVersion    String?
+  disclosureAcceptedAt DateTime?
+  consentAcceptedAt    DateTime?
+  consentIp            String?
+  preAdverseSentAt     DateTime?
+  adverseFinalAt       DateTime?
+  isRecheck            Boolean               @default(false)
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+
+  @@index([userId])
+}
+
+model IdentityVerification {
+  id              String             @id @default(cuid())
+  userId          String
+  provider        String
+  vendorSessionId String             @unique
+  status          VerificationStatus @default(PENDING)
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  @@index([userId])
+}
+
+model AgreementSignature {
+  id               String   @id @default(cuid())
+  userId           String
+  agreementKey     String
+  agreementVersion String
+  signedName       String
+  ipAddress        String?
+  userAgent        String?
+  signedAt         DateTime @default(now())
+
+  @@unique([userId, agreementKey, agreementVersion])
+}
+
+model ExternalCredential {
+  id                  String                   @id @default(cuid())
+  userId              String
+  credentialType      String
+  issuingBody         String
+  /// AES-256-GCM ciphertext. Never returned to mentees.
+  credentialNumberEnc String
+  state               String?
+  expiresAt           DateTime
+  documentKey         String?
+  documentContentType String?
+  status              ExternalCredentialStatus @default(PENDING)
+  checklist           Json                     @default("{}")
+  verifiedById        String?
+  verifiedAt          DateTime?
+  rejectionReason     String?
+  /// Reminder thresholds (days) already emailed, e.g. [60, 30].
+  remindersSent       Int[]                    @default([])
+  createdAt           DateTime                 @default(now())
+  updatedAt           DateTime                 @updatedAt
+
+  @@index([userId])
+  @@index([status, expiresAt])
+}
+
+model TrainingModule {
+  id            String               @id @default(cuid())
+  key           String               @unique
+  title         String
+  tier          TrainingTier
+  lifeEventSlug String?
+  sortOrder     Int                  @default(0)
+  /// [{ title, body }]
+  lessons       Json
+  /// [{ id, prompt, options: string[], answerIndex }]. Answers never leave the server.
+  quiz          Json
+  passPercent   Int                  @default(85)
+  version       Int                  @default(1)
+  active        Boolean              @default(true)
+  completions   TrainingCompletion[]
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
+}
+
+model TrainingCompletion {
+  id            String         @id @default(cuid())
+  userId        String
+  moduleId      String
+  module        TrainingModule @relation(fields: [moduleId], references: [id])
+  moduleVersion Int
+  scorePercent  Int
+  passed        Boolean
+  attempts      Int            @default(1)
+  completedAt   DateTime       @default(now())
+
+  @@unique([userId, moduleId])
+}
+
+model MentorRating {
+  id        String   @id @default(cuid())
+  matchId   String
+  menteeId  String
+  mentorId  String
+  week      Int
+  score     Int
+  comment   String?
+  createdAt DateTime @default(now())
+
+  @@unique([matchId, week])
+  @@index([mentorId, createdAt])
+}
+
+model SafetyIncident {
+  id          String         @id @default(cuid())
+  mentorId    String
+  reporterId  String?
+  matchId     String?
+  category    String
+  description String
+  status      IncidentStatus @default(REPORTED)
+  /// Whether this report justifies pausing the mentor (the mentor had contacted
+  /// the reporter). Reports that don't pause stay that way through triage.
+  pausesMentor Boolean       @default(false)
+  triageNotes String?
+  reviewerId  String?
+  resolvedAt  DateTime?
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  @@index([mentorId, status])
+}
+
+/// Admins can read a conversation only while it has a flagged audit row;
+/// every read is logged with the stated reason.
+model ConversationAudit {
+  id              String    @id @default(cuid())
+  conversationId  String
+  mentorId        String
+  selectionReason String
+  flagged         Boolean   @default(false)
+  flagReason      String?
+  reviewerId      String?
+  outcome         String?
+  notes           String?
+  periodMonth     String?
+  createdAt       DateTime  @default(now())
+  reviewedAt      DateTime?
+
+  @@unique([conversationId, periodMonth])
+  @@index([mentorId])
+  @@index([flagged])
+}
+
+// ── Mentor payouts ────────────────────────────────────────────────────────────
+
+model MentorPayoutAccount {
+  id               String   @id @default(cuid())
+  userId           String   @unique
+  stripeAccountId  String   @unique
+  chargesEnabled   Boolean  @default(false)
+  payoutsEnabled   Boolean  @default(false)
+  detailsSubmitted Boolean  @default(false)
+  taxInfoComplete  Boolean  @default(false)
+  payoutEligible   Boolean  @default(false)
+  donateToPool     Boolean  @default(false)
+  donatePercent    Int      @default(100)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}
+
+model EarningEvent {
+  id              String        @id @default(cuid())
+  mentorId        String
+  type            EarningType
+  amountCents     Int
+  status          EarningStatus @default(PENDING)
+  periodMonth     String
+  menteeId        String?
+  menteeAlias     String?
+  subscriptionId  String?
+  liveSessionId   String?
+  paymentId       String?
+  reversesEventId String?
+  /// Deterministic key so the nightly job is idempotent.
+  idempotencyKey  String        @unique
+  availableAt     DateTime
+  payoutId        String?
+  payout          Payout?       @relation(fields: [payoutId], references: [id])
+  reason          String?
+  metadata        Json          @default("{}")
+  createdById     String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([mentorId, status])
+  @@index([paymentId])
+  @@index([periodMonth])
+}
+
+model PayoutBatch {
+  id           String            @id @default(cuid())
+  periodMonth  String
+  status       PayoutBatchStatus @default(DRAFT)
+  totalCents   Int               @default(0)
+  createdById  String?
+  approvedById String?
+  approvedAt   DateTime?
+  executedAt   DateTime?
+  payouts      Payout[]
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+
+  @@index([periodMonth])
+}
+
+model Payout {
+  id               String         @id @default(cuid())
+  batchId          String
+  batch            PayoutBatch    @relation(fields: [batchId], references: [id])
+  mentorId         String
+  amountCents      Int
+  donatedCents     Int            @default(0)
+  stripeTransferId String?        @unique
+  status           PayoutStatus   @default(PENDING)
+  /// Set (with the frozen amount) BEFORE calling Stripe. A payout with this set
+  /// may already have been transferred: retries reuse the amount and key, and
+  /// refunds against its earnings become clawbacks instead of reversals.
+  transferStartedAt DateTime?
+  failureReason    String?
+  earningEvents    EarningEvent[]
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  @@unique([batchId, mentorId])
+  @@index([mentorId])
+}

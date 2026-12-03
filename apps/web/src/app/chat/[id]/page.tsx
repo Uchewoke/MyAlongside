@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { apiFetch } from "@/lib/api-client";
+import { EscalateButton } from "@/components/monetization/Shared";
 import { useAuthStore } from "@/store/useAuthStore";
 import { avatarOrFallback } from "@/lib/avatar";
 import { clsx } from "clsx";
@@ -41,6 +42,7 @@ interface ConversationMessage {
 
 interface ConversationData {
   id: string;
+  matchId: string;
   match: {
     seekerId: string;
     mentorId: string;
@@ -51,6 +53,8 @@ interface ConversationData {
   messages: ConversationMessage[];
 }
 
+const CALL_LIVE_MS = 2 * 60 * 60 * 1000;
+
 function formatTime(iso: string): string {
   return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
@@ -58,11 +62,13 @@ function formatTime(iso: string): string {
 // ─── Video Call Overlay ────────────────────────────────────────────────────────
 
 function VideoCallOverlay({
-  roomName,
+  joinUrl,
+  voiceOnly,
   participantName,
   onEnd,
 }: {
-  roomName: string;
+  joinUrl: string;
+  voiceOnly: boolean;
   participantName: string;
   onEnd: () => void;
 }) {
@@ -83,7 +89,7 @@ function VideoCallOverlay({
         <div className="flex items-center gap-2">
           <div className="h-2 w-2 rounded-full bg-green-400 animate-pulse" />
           <span className="text-sm font-medium text-white">
-            Video call with {participantName}
+            {voiceOnly ? "Voice" : "Video"} call with {participantName}
           </span>
         </div>
         <div className="flex items-center gap-1">
@@ -104,9 +110,9 @@ function VideoCallOverlay({
         </div>
       </div>
 
-      {/* Jitsi iframe */}
+      {/* Private room on VIDEO_PROVIDER, personal short-lived link */}
       <iframe
-        src={`https://meet.jit.si/${roomName}`}
+        src={joinUrl}
         className="flex-1 w-full border-0"
         allow="camera; microphone; fullscreen; display-capture; autoplay; clipboard-write"
         title="Video call"
@@ -122,14 +128,18 @@ function MessageBubble({
   isMine,
   senderAvatar,
   senderName,
+  onJoinCall,
 }: {
   message: ConversationMessage;
   isMine: boolean;
   senderAvatar: string;
   senderName: string;
+  /** Set only on the latest "call started" message while that call is live. */
+  onJoinCall?: () => void;
 }) {
   if (message.type === "SYSTEM" && message.content.startsWith("__CALL__")) {
     const ended = message.content === "__CALL__ended";
+    const voice = message.content === "__CALL__started_voice";
     return (
       <div className="flex justify-center my-2">
         <div className="flex items-center gap-2 rounded-full bg-stone-100 px-4 py-2 text-xs text-stone-500">
@@ -138,7 +148,12 @@ function MessageBubble({
           ) : (
             <Video className="h-3.5 w-3.5 text-brand-500" />
           )}
-          {ended ? "Call ended" : "Video call started"} · {formatTime(message.createdAt)}
+          {ended ? "Call ended" : voice ? "Voice call started" : "Video call started"} · {formatTime(message.createdAt)}
+          {onJoinCall && (
+            <button type="button" onClick={onJoinCall} className="ml-1 rounded-full bg-brand-600 px-2.5 py-0.5 font-semibold text-white hover:bg-brand-700">
+              Join
+            </button>
+          )}
         </div>
       </div>
     );
@@ -190,7 +205,10 @@ export default function ChatPage() {
   const [error, setError] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
-  const [inCall, setInCall] = useState(false);
+  const [call, setCall] = useState<{ url: string; voiceOnly: boolean } | null>(null);
+  const [callBusy, setCallBusy] = useState(false);
+  const inCall = call !== null;
+  const [paywalled, setPaywalled] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const loadConversation = useCallback(async () => {
@@ -240,6 +258,7 @@ export default function ChatPage() {
     });
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
+      if (res.status === 402 && body.code === "PAYWALL") setPaywalled(true);
       throw new Error(body.error ?? "Couldn't send that message.");
     }
     await loadConversation();
@@ -258,17 +277,40 @@ export default function ChatPage() {
     }
   }
 
-  async function startCall() {
-    setInCall(true);
+  /** Latest call marker; a call counts as live for 2 hours unless ended. */
+  function liveCallMessage() {
+    const calls = (conversation?.messages ?? []).filter((m) => m.type === "SYSTEM" && m.content.startsWith("__CALL__"));
+    const last = calls[calls.length - 1];
+    if (!last || last.content === "__CALL__ended") return null;
+    return Date.now() - new Date(last.createdAt).getTime() < CALL_LIVE_MS ? last : null;
+  }
+
+  async function startCall(voiceOnly = false) {
+    if (callBusy || inCall) return;
+    setCallBusy(true);
     try {
-      await postMessage("__CALL__started", "SYSTEM");
-    } catch {
-      // Non-fatal — the call itself still starts even if the system message fails to log.
+      const res = await apiFetch(`/api/messages/${conversationId}/call`, { method: "POST", body: JSON.stringify({ voiceOnly }) });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 402 && body.code === "PAYWALL") setPaywalled(true);
+        throw new Error(typeof body.error === "string" ? body.error : "Couldn't start the call.");
+      }
+      setCall({ url: body.url, voiceOnly });
+      // Only announce a new call; joining an ongoing one doesn't post again.
+      if (!liveCallMessage()) {
+        await postMessage(voiceOnly ? "__CALL__started_voice" : "__CALL__started", "SYSTEM").catch(() => {
+          // Non-fatal — the call itself still works even if the marker fails to post.
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't start the call.");
+    } finally {
+      setCallBusy(false);
     }
   }
 
   async function endCall() {
-    setInCall(false);
+    setCall(null);
     try {
       await postMessage("__CALL__ended", "SYSTEM");
     } catch {
@@ -314,13 +356,14 @@ export default function ChatPage() {
   const other =
     conversation.match.seekerId === user.id ? conversation.match.mentor : conversation.match.seeker;
   const otherAvatar = avatarOrFallback(other);
-  const roomName = `myalongside-${conversation.id}`;
+  const live = liveCallMessage();
 
   return (
     <>
-      {inCall && (
+      {call && (
         <VideoCallOverlay
-          roomName={roomName}
+          joinUrl={call.url}
+          voiceOnly={call.voiceOnly}
           participantName={other.name}
           onEnd={endCall}
         />
@@ -360,9 +403,11 @@ export default function ChatPage() {
           </div>
 
           <div className="flex items-center gap-1">
+            <EscalateButton matchId={conversation.matchId} />
             {/* Video call button */}
             <button
-              onClick={inCall ? endCall : startCall}
+              onClick={inCall ? endCall : () => void startCall(false)}
+              disabled={callBusy}
               title={inCall ? "End video call" : "Start video call"}
               className={clsx(
                 "flex items-center gap-1.5 rounded-xl px-3 py-2 text-sm font-medium transition-all",
@@ -385,8 +430,10 @@ export default function ChatPage() {
             </button>
 
             <button
-              className="rounded-xl p-2 text-stone-400 hover:bg-stone-100 hover:text-stone-600 transition-colors"
-              title="Call"
+              onClick={() => void startCall(true)}
+              disabled={callBusy || inCall}
+              className="rounded-xl p-2 text-stone-400 hover:bg-stone-100 hover:text-stone-600 transition-colors disabled:opacity-40"
+              title="Start voice call"
             >
               <Phone className="h-4 w-4" />
             </button>
@@ -402,7 +449,11 @@ export default function ChatPage() {
 
         {/* Messages */}
         <div className="flex-1 overflow-y-auto space-y-3 p-4">
-          {error && (
+          {paywalled ? (
+            <p className="mx-auto max-w-md rounded-xl bg-brand-50 px-4 py-3 text-center text-sm text-brand-800">
+              Your free trial has ended. <Link href="/pricing" className="font-semibold underline">Choose a plan</Link> (from a few dollars a month, or ask for a free month) to keep talking.
+            </p>
+          ) : error && (
             <p className="text-center text-xs text-red-500">{error}</p>
           )}
           {conversation.messages.length === 0 && (
@@ -417,6 +468,7 @@ export default function ChatPage() {
               isMine={msg.sender.id === user.id}
               senderAvatar={otherAvatar}
               senderName={other.name}
+              onJoinCall={!inCall && live && msg.id === live.id && msg.sender.id !== user.id ? () => void startCall(msg.content === "__CALL__started_voice") : undefined}
             />
           ))}
           <div ref={bottomRef} />
@@ -426,7 +478,8 @@ export default function ChatPage() {
         <div className="border-t border-stone-100 p-3">
           <div className="flex items-end gap-2">
             <button
-              onClick={inCall ? endCall : startCall}
+              onClick={inCall ? endCall : () => void startCall(false)}
+              disabled={callBusy}
               title={inCall ? "End video call" : "Start video call"}
               className={clsx(
                 "flex-shrink-0 rounded-xl p-2.5 transition-colors",

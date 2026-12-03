@@ -7,27 +7,19 @@ export default function PrivacyPolicyPage() {
   return (
     <>
       <h1>Privacy Policy</h1>
-      <p className="lead">Last updated: 26 June 2026</p>
+      <p className="lead">Effective: {formatPolicyDate(POLICY_UPDATE.effectiveDate)}</p>
       <div id="upcoming-changes" className="not-prose my-6 scroll-mt-24 rounded-2xl border border-brand-200 bg-brand-50 p-5 text-sm text-stone-700">
         <p className="font-semibold text-stone-900">
-          Upcoming change, effective {formatPolicyDate(POLICY_UPDATE.effectiveDate)}
+          What changed on {formatPolicyDate(POLICY_UPDATE.effectiveDate)}
         </p>
         <ul className="mt-2 list-disc space-y-1.5 pl-5">
           <li>
-            Video and voice calls with your mentor, including live Guide sessions, will run through{" "}
-            <strong>Jitsi Meet hosted by 8x8</strong> instead of connecting you directly. Calls happen in private
-            rooms that only you and your mentor can join, using personal links that expire.
+            Video and voice calls with your mentor, including live Guide sessions, now run through{" "}
+            <strong>Jitsi Meet hosted by 8x8</strong> (see section 7).
           </li>
-          <li>
-            We will share only the display name shown on the call (&ldquo;Mentee&rdquo; if you&rsquo;ve chosen to
-            stay anonymous).
-          </li>
-          <li>We will keep a record of when you join a call — the time only, never what is said.</li>
-          <li>Calls are still never recorded. Everything else in this policy stays the same.</li>
+          <li>We keep a record of when you join a call — the time only, never what is said (see section 2).</li>
+          <li>Calls are still never recorded. Everything else stays the same.</li>
         </ul>
-        <p className="mt-3">
-          Questions? Email <strong>myalongside@gmail.com</strong>.
-        </p>
       </div>
       <p>
         MyAlongside (&ldquo;we&rdquo;, &ldquo;our&rdquo;, or &ldquo;us&rdquo;) is committed to protecting your privacy.
@@ -54,6 +46,7 @@ export default function PrivacyPolicyPage() {
       <ul>
         <li>Messages exchanged between seekers and mentors (end-to-end within our platform)</li>
         <li>Community posts, likes, and comments you make</li>
+        <li>When you join a video or voice call (the time, not what is said — calls are not recorded)</li>
         <li>Session tokens and device information for security purposes</li>
         <li>Log data such as IP addresses and browser type (retained for 30 days)</li>
       </ul>
@@ -104,7 +97,13 @@ export default function PrivacyPolicyPage() {
       <ul>
         <li><strong>Database hosting:</strong> your data is encrypted at rest and in transit.</li>
         <li><strong>Stripe:</strong> Payment processing — governed by Stripe&rsquo;s own privacy policy.</li>
-        <li><strong>Jitsi Meet:</strong> Video calling — calls happen peer-to-peer; we do not record them.</li>
+        <li>
+          <strong>Jitsi Meet, hosted by 8x8:</strong> Video and voice calls with your mentor, including live
+          Guide sessions. Calls run through 8x8&rsquo;s servers in private rooms that only you and your mentor
+          can join, using personal links that expire. We share only the display name shown on the call
+          (&ldquo;Mentee&rdquo; if you&rsquo;ve chosen to stay anonymous). Recording is turned off and we do not
+          record calls. Governed by 8x8&rsquo;s own privacy policy.
+        </li>
       </ul>
 
       <h2>8. Security</h2>

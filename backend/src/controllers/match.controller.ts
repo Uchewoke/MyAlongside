@@ -1,7 +1,10 @@
 import { Response } from "express";
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
+import { withRls, SYSTEM } from "../lib/rls";
 import { AuthRequest } from "../middleware/auth.middleware";
+import { getUserEntitlements } from "../services/billing/entitlements";
+import { loadMentorEligibility, matchingPolicyFor, mentorIneligibleReason } from "../services/matching/eligibility";
 
 const createSchema = z.object({
   mentorId: z.string().cuid(),
@@ -34,6 +37,23 @@ export async function createMatch(req: AuthRequest, res: Response): Promise<void
   if (!mentor) {
     res.status(404).json({ error: "Mentor not found." });
     return;
+  }
+
+  // pricing_v2 / credentialing_v2: plan entitlements + mentor level/caps.
+  // Both checks are no-ops while the flags are off.
+  const ent = await getUserEntitlements(seekerId);
+  if (!ent.entitlements.canChat) {
+    res.status(402).json({ error: "Choose a plan to connect with a mentor.", code: "PAYWALL", plan: ent.plan });
+    return;
+  }
+  const policy = await matchingPolicyFor(ent.entitlements);
+  if (policy.enforced) {
+    const eligibility = (await loadMentorEligibility([mentorId])).get(mentorId)!;
+    const reason = mentorIneligibleReason(eligibility, ent.entitlements, policy.config.payouts.caps);
+    if (reason) {
+      res.status(403).json({ error: "This mentor isn't available for your plan right now.", code: reason });
+      return;
+    }
   }
 
   const existing = await prisma.match.findUnique({
@@ -144,10 +164,45 @@ export async function updateMatchStatus(req: AuthRequest, res: Response): Promis
     return;
   }
 
-  const updated = await prisma.match.update({
-    where: { id },
-    data: { status: parsed.data.status },
-  });
+  const next = parsed.data.status;
+  const changesFor = (current: NonNullable<typeof match>) => {
+    const becomingActive = next === "ACTIVE" && current.status !== "ACTIVE";
+    return {
+      status: next,
+      // Mentor-switch pro-rating and caps read these timestamps.
+      ...(becomingActive && !current.activatedAt ? { activatedAt: new Date() } : {}),
+      // Reopening clears the end date, otherwise earnings stop at the old end.
+      ...(becomingActive && current.endedAt ? { endedAt: null } : {}),
+      ...((next === "COMPLETED" || next === "DECLINED") && !current.endedAt ? { endedAt: new Date() } : {}),
+    };
+  };
 
-  res.json(updated);
+  // Moving into ACTIVE takes a seat with the mentor, so it gets the same
+  // level/caps check as creating a match (no-op while the flags are off).
+  if (next === "ACTIVE" && match.status !== "ACTIVE") {
+    const ent = await getUserEntitlements(match.seekerId);
+    const policy = await matchingPolicyFor(ent.entitlements);
+    if (policy.enforced) {
+      // Check and activate under one per-mentor lock. Otherwise two matches
+      // activated together can both see the last free seat and both take it.
+      const result = await withRls(SYSTEM, async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`match-capacity:${match.mentorId}`}))`;
+        const current = await tx.match.findUniqueOrThrow({ where: { id } });
+        if (current.status !== "ACTIVE") {
+          const eligibility = (await loadMentorEligibility([match.mentorId], tx)).get(match.mentorId)!;
+          const reason = mentorIneligibleReason(eligibility, ent.entitlements, policy.config.payouts.caps);
+          if (reason) return { reason, updated: null };
+        }
+        return { reason: null, updated: await tx.match.update({ where: { id }, data: changesFor(current) }) };
+      });
+      if (result.reason) {
+        res.status(403).json({ error: "This mentor isn't available for this plan right now.", code: result.reason });
+        return;
+      }
+      res.json(result.updated);
+      return;
+    }
+  }
+
+  res.json(await prisma.match.update({ where: { id }, data: changesFor(match) }));
 }

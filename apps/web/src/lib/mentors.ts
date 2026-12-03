@@ -20,6 +20,7 @@ export interface RankedMentor {
   matchScore: number;
   matchExplanation: string;
   matchedSignals: string[];
+  credential?: { level: number; levelName: string; badges: string[] } | null;
 }
 
 /** Maps a ranked-search result into the shape MentorCard expects. */
@@ -42,5 +43,6 @@ export function toCardMentor(mentor: RankedMentor): MockUser {
     matchScore: mentor.matchScore,
     matchExplanation: mentor.matchExplanation,
     matchedSignals: mentor.matchedSignals,
+    credential: mentor.credential ?? null,
   };
 }

@@ -10,6 +10,7 @@ import { useAuthStore } from "@/store/useAuthStore";
 import { avatarOrFallback } from "@/lib/avatar";
 import { connectWithMentor } from "@/lib/connect";
 import { clsx } from "clsx";
+import { CredentialBadges, Disclaimer, type PublicCredential } from "@/components/monetization/Shared";
 
 interface MentorDetail {
   id: string;
@@ -19,6 +20,8 @@ interface MentorDetail {
   location: string | null;
   languages: string[];
   isVerified: boolean;
+  /** credentialing_v2 badges (level + lived experience); null while the flag is off. */
+  credential?: PublicCredential | null;
   mentorProfile: {
     tagline: string;
     yearsExperience: number;
@@ -152,6 +155,7 @@ export default function MentorDetailPage() {
                 )}
               </div>
               {mentor.location && <p className="text-sm text-stone-500">{mentor.location}</p>}
+              <div className="mt-1.5"><CredentialBadges credential={mentor.credential} /></div>
               {profile && (
                 <div className="mt-1 flex items-center gap-3 text-sm">
                   <div className="flex items-center gap-1">
@@ -237,6 +241,7 @@ export default function MentorDetailPage() {
           {connectError && (
             <p className="mt-2 text-xs text-red-500 text-center">{connectError}</p>
           )}
+          <Disclaimer className="mt-4" />
         </div>
       </div>
     </div>

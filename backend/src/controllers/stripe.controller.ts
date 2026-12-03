@@ -1,48 +1,50 @@
 import { Request, Response } from "express";
 import Stripe from "stripe";
-import { prisma } from "../lib/prisma";
+import { getStripe } from "../lib/stripe";
+import { processStripeEvent } from "../services/billing/stripe-webhooks";
 
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY as string, {
-  apiVersion: "2024-06-20",
-});
-
-export async function handleStripeWebhook(req: Request, res: Response): Promise<void> {
+/**
+ * Verify a Stripe signature against the raw body. Returns the event, or null
+ * after answering 400. The raw body is required — see the route registration
+ * in index.ts (no JSON parser runs before these routes).
+ */
+function verify(req: Request, res: Response, secret: string | undefined): Stripe.Event | null {
   const signature = req.headers["stripe-signature"];
-
   if (typeof signature !== "string") {
     res.status(400).send("Missing Stripe signature header.");
-    return;
+    return null;
   }
-
-  let event: Stripe.Event;
+  if (!secret) {
+    res.status(500).send("Webhook secret not configured.");
+    return null;
+  }
   try {
-    event = stripe.webhooks.constructEvent(
-      req.body,
-      signature,
-      process.env.STRIPE_WEBHOOK_SECRET as string
-    );
+    return getStripe().webhooks.constructEvent(req.body, signature, secret);
   } catch (err) {
     res.status(400).send(`Webhook Error: ${(err as Error).message}`);
-    return;
+    return null;
   }
+}
 
+async function dispatchEvent(event: Stripe.Event, provider: string, res: Response): Promise<void> {
   try {
-    if (event.type === "checkout.session.completed") {
-      const session = event.data.object as Stripe.Checkout.Session;
-      const userId =
-        session.client_reference_id ??
-        (typeof session.metadata?.userId === "string" ? session.metadata.userId : undefined);
-
-      if (userId && typeof session.customer === "string") {
-        await prisma.user.update({
-          where: { id: userId },
-          data: { stripeCustomerId: session.customer },
-        });
-      }
-    }
-
-    res.json({ received: true });
-  } catch {
+    const outcome = await processStripeEvent(event, provider);
+    res.json({ received: true, outcome });
+  } catch (err) {
+    console.error(`[stripe] Failed to process ${event.type} ${event.id}:`, err);
+    // 500 → Stripe retries; the idempotency table makes retries safe.
     res.status(500).json({ error: "Failed to process Stripe webhook." });
   }
+}
+
+/** Platform account events (billing, identity). */
+export async function handleStripeWebhook(req: Request, res: Response): Promise<void> {
+  const event = verify(req, res, process.env.STRIPE_WEBHOOK_SECRET);
+  if (event) await dispatchEvent(event, "stripe", res);
+}
+
+/** Connected-account events (Express mentor accounts: account.updated, ...). */
+export async function handleStripeConnectWebhook(req: Request, res: Response): Promise<void> {
+  const event = verify(req, res, process.env.STRIPE_CONNECT_WEBHOOK_SECRET);
+  if (event) await dispatchEvent(event, "stripe_connect", res);
 }

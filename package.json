@@ -28,7 +28,8 @@
     "prisma:seed": "npm run prisma:seed --workspace=backend",
     "prisma:studio": "npm run prisma:studio --workspace=backend",
     "prisma:reset": "npm run prisma:migrate:reset --workspace=backend -- --force",
-    "db:setup": "node scripts/db-setup.js"
+    "db:setup": "node scripts/db-setup.js",
+    "test:db": "vitest run tests/integration"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.0",

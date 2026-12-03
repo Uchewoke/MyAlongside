@@ -20,7 +20,7 @@ import { registerStripeHandler } from "../billing/stripe-webhooks";
 import { maybeGrantGraduateCredit, addMonths } from "../billing/billing.service";
 import { evaluateLadder, rollingRating, type LadderSnapshot, type StepKey, type StepStatus } from "./ladder";
 import { AGREEMENTS, gradeQuiz, publicQuiz, type QuizQuestion } from "./training-content";
-import { getBackgroundCheckProvider, getIdentityProvider, type BackgroundWebhookEvent } from "./providers";
+import { getBackgroundCheckProvider, getIdentityProvider, isManualBackgroundCheck, type BackgroundWebhookEvent } from "./providers";
 
 export class CredentialError extends Error {
   constructor(message: string, public status = 400) {
@@ -643,7 +643,7 @@ export async function adminCredentialQueue(adminId: string) {
   const config = await getMonetizationConfig();
   return withRls(adminCtx(adminId), async (tx) => {
     const [pendingSteps, considerChecks, pendingCredentials, profiles] = await Promise.all([
-      tx.credentialStep.findMany({ where: { status: "PENDING", key: { in: ["lived_experience", "video_interview", "supervisor_review_1", "supervisor_review_2", "observed_session"] } }, orderBy: { updatedAt: "asc" }, take: 200 }),
+      tx.credentialStep.findMany({ where: { status: "PENDING", key: { in: ["lived_experience", "video_interview", "supervisor_review_1", "supervisor_review_2", "observed_session", ...(isManualBackgroundCheck() ? ["background_check"] : [])] } }, orderBy: { updatedAt: "asc" }, take: 200 }),
       tx.backgroundCheck.findMany({ where: { status: { in: ["CONSIDER", "PRE_ADVERSE_SENT"] } }, orderBy: { updatedAt: "asc" } }),
       tx.externalCredential.findMany({ where: { status: "PENDING" }, orderBy: { createdAt: "asc" }, select: { id: true, userId: true, credentialType: true, issuingBody: true, state: true, expiresAt: true, documentKey: true, createdAt: true } }),
       tx.mentorCredentialProfile.findMany({ where: { level: { lt: 3 } }, take: 500 }),
@@ -667,6 +667,27 @@ export async function adminCredentialQueue(adminId: string) {
 
 export async function adminSetStep(adminId: string, userId: string, key: StepKey, status: StepStatus, notes?: string) {
   const reviewable: StepKey[] = ["lived_experience", "video_interview", "supervisor_review_1", "supervisor_review_2", "observed_session"];
+  if (key === "background_check" && isManualBackgroundCheck()) return adminSetManualBackgroundCheck(adminId, userId, status, notes);
   if (!reviewable.includes(key)) throw new CredentialError("That step is set automatically.", 400);
   await withRls(adminCtx(adminId), (tx) => setStep(tx, userId, key, status, { reviewerId: adminId, notes: notes?.slice(0, 1000) ?? null }));
+}
+
+/**
+ * Manual background checks: Pass clears the check. Fail does NOT reject the
+ * mentor outright — it moves the check to CONSIDER so the FCRA pre-adverse →
+ * final-adverse notices still go out from the background-check queue.
+ */
+async function adminSetManualBackgroundCheck(adminId: string, userId: string, status: StepStatus, notes?: string) {
+  await withRls(adminCtx(adminId), async (tx) => {
+    const c = await tx.backgroundCheck.findFirst({ where: { userId, status: "PENDING" }, orderBy: { createdAt: "desc" } });
+    if (!c) throw new CredentialError("This mentor has no background check awaiting a result (they must authorize it first).", 409);
+    const note = notes?.slice(0, 1000) ?? null;
+    if (status === "PASSED") {
+      await tx.backgroundCheck.update({ where: { id: c.id }, data: { status: "CLEAR" } });
+      await setStep(tx, userId, "background_check", "PASSED", { reviewerId: adminId, notes: note });
+    } else if (status === "FAILED") {
+      await tx.backgroundCheck.update({ where: { id: c.id }, data: { status: "CONSIDER" } });
+      await setStep(tx, userId, "background_check", "PENDING", { reviewerId: adminId, notes: note ? `Needs adverse-action review: ${note}` : "Needs adverse-action review" });
+    }
+  });
 }

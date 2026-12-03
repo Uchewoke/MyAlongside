@@ -2,7 +2,7 @@
  * Vendor adapters for credentialing. Each has a mock for dev/test.
  *
  *   IDENTITY_PROVIDER         = mock | stripe        (Stripe Identity)
- *   BACKGROUND_CHECK_PROVIDER = mock | checkr
+ *   BACKGROUND_CHECK_PROVIDER = mock | checkr | manual
  *
  * Mocks refuse to run in production unless ALLOW_MOCK_PROVIDERS=true, so a
  * missing env var can never silently "verify" a real mentor.
@@ -139,6 +139,22 @@ class CheckrBackgroundCheckProvider implements BackgroundCheckProvider {
   }
 }
 
+/**
+ * Manual: the team runs checks outside the app (e.g. through a consumer
+ * reporting agency). Consent is still recorded here; an admin then marks the
+ * "background_check" step Pass/Fail from the credentialing queue. Fail routes
+ * the check into the existing pre-adverse / final-adverse flow.
+ */
+class ManualBackgroundCheckProvider implements BackgroundCheckProvider {
+  name = "manual";
+  async invite(): Promise<BackgroundCheckInvite> {
+    return { candidateId: `manual_${crypto.randomBytes(6).toString("hex")}` };
+  }
+  parseWebhook(): BackgroundWebhookEvent | null {
+    return null;
+  }
+}
+
 // ── Factories ─────────────────────────────────────────────────────────────────
 
 function assertMockAllowed(kind: string) {
@@ -165,8 +181,13 @@ export function getIdentityProvider(): IdentityProvider {
 export function getBackgroundCheckProvider(): BackgroundCheckProvider {
   if (backgroundOverride) return backgroundOverride;
   if (process.env.BACKGROUND_CHECK_PROVIDER === "checkr") return new CheckrBackgroundCheckProvider();
+  if (process.env.BACKGROUND_CHECK_PROVIDER === "manual") return new ManualBackgroundCheckProvider();
   assertMockAllowed("Background check");
   return new MockBackgroundCheckProvider();
+}
+
+export function isManualBackgroundCheck(): boolean {
+  return !backgroundOverride && process.env.BACKGROUND_CHECK_PROVIDER === "manual";
 }
 
 export function isMockIdentity(): boolean {

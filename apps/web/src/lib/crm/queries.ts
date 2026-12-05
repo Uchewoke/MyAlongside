@@ -155,6 +155,31 @@ export async function getLead(id: string): Promise<(LeadRow & { events: EventRow
   return { ...lead.rows[0], events: events.rows };
 }
 
+export type EmailSendRow = {
+  id: string;
+  createdAt: Date;
+  sequence: string;
+  step: number;
+  status: string;
+  error: string | null;
+};
+
+/** Follow-up emails for one lead, oldest first. null if the email_sends table doesn't exist yet. */
+export async function getEmailSends(leadId: string): Promise<EmailSendRow[] | null> {
+  if (!/^[0-9a-f-]{36}$/i.test(leadId)) return [];
+  try {
+    const res = await db().query<EmailSendRow>(
+      `select id, created_at as "createdAt", sequence, step, status, error
+       from email_sends where lead_id = $1 order by created_at`,
+      [leadId],
+    );
+    return res.rows;
+  } catch (err) {
+    if ((err as { code?: string }).code === '42P01') return null; // undefined_table: SQL not run yet
+    throw err;
+  }
+}
+
 export type SourceRow = {
   source: string;
   total: number;

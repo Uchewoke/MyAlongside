@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { addNote } from '@/lib/crm/actions';
 import { requireCrm } from '@/lib/crm/auth';
-import { getLead } from '@/lib/crm/queries';
+import { getEmailSends, getLead } from '@/lib/crm/queries';
 import { StatusForm, StatusPill, fmtDateTime } from '../../ui';
 import styles from '../../crm.module.css';
 
@@ -20,7 +20,7 @@ export default function LeadPage(props: Props) {
 async function Lead({ params }: Props) {
   await requireCrm();
   const { id } = await params;
-  const lead = await getLead(id);
+  const [lead, sends] = await Promise.all([getLead(id), getEmailSends(id)]);
   if (!lead) notFound();
 
   const facts: [string, string | null][] = [
@@ -73,6 +73,31 @@ async function Lead({ params }: Props) {
                   </div>
                 ))}
             </dl>
+          </section>
+
+          <section className={styles.panel} aria-labelledby="emails-h">
+            <h2 id="emails-h">Emails sent</h2>
+            {sends === null ? (
+              <p className={styles.muted}>Email tracking isn&apos;t set up yet (run db/sql/003_email_sends.sql).</p>
+            ) : sends.length === 0 ? (
+              <p className={styles.muted}>No follow-up emails yet.</p>
+            ) : (
+              <ol className={styles.timeline}>
+                {sends.map((s) => (
+                  <li key={s.id}>
+                    <span className={styles.when}>
+                      {fmtDateTime(s.createdAt)} · Day {s.step}
+                    </span>
+                    <p className={styles.what}>
+                      {s.status === 'sent' && 'Sent'}
+                      {s.status === 'sending' && 'Sending…'}
+                      {s.status === 'skipped' && 'Skipped'}
+                      {s.status === 'failed' && `Failed${s.error ? `: ${s.error}` : ''}`}
+                    </p>
+                  </li>
+                ))}
+              </ol>
+            )}
           </section>
         </div>
 

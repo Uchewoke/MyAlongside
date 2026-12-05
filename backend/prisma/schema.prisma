@@ -467,6 +467,56 @@ model Mentee {
   @@map("mentees")
 }
 
+// ──────────────────────────────────────────────
+// Growth funnel: guide leads + CRM history
+// Tables created by hand in Neon from neon-leads-tables.sql and used by
+// apps/web through pg. Mirrored here so Prisma never treats them as extra
+// tables. Not modeled in Prisma: the citext extension and the CHECK
+// constraints on leads.status and lead_events.type.
+// ──────────────────────────────────────────────
+
+model Lead {
+  id           String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  createdAt    DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  email        String      @unique @db.Citext
+  firstName    String?     @map("first_name")
+  lifeEvent    String      @default("divorce_separation") @map("life_event")
+  leadMagnet   String?     @map("lead_magnet")
+  consentEmail Boolean     @default(false) @map("consent_email")
+  consentText  String?     @map("consent_text")
+  utmSource    String      @default("direct") @map("utm_source")
+  utmMedium    String?     @map("utm_medium")
+  utmCampaign  String?     @map("utm_campaign")
+  utmContent   String?     @map("utm_content")
+  utmTerm      String?     @map("utm_term")
+  gclid        String?
+  fbclid       String?
+  referrer     String?
+  landingPage  String?     @map("landing_page")
+  /// new | nurturing | trial_started | subscribed | unsubscribed (CHECK constraint in the database)
+  status       String      @default("new")
+  events       LeadEvent[]
+
+  @@index([createdAt(sort: Desc)], map: "leads_created_at_idx")
+  @@index([utmSource], map: "leads_utm_source_idx")
+  @@map("leads")
+}
+
+model LeadEvent {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  leadId     String   @map("lead_id") @db.Uuid
+  lead       Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  /// note | status_changed (CHECK constraint in the database)
+  type       String
+  detail     String?
+  fromStatus String?  @map("from_status")
+  toStatus   String?  @map("to_status")
+
+  @@index([leadId, createdAt(sort: Desc)], map: "lead_events_lead_id_idx")
+  @@map("lead_events")
+}
+
 
 // ══════════════════════════════════════════════════════════════════════════════
 // Pricing v2, mentor payouts, credentialing (docs/monetization/PLAN.md)
